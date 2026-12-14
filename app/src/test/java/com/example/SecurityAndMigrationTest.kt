@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.graphics.Bitmap
 import android.os.Build
 import androidx.biometric.BiometricManager
 import androidx.room.Room
@@ -10,6 +11,7 @@ import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.example.auth.BiometricAuthManager
+import com.example.data.local.AvatarStorageManager
 import com.example.data.local.KeystoreCryptoManager
 import com.example.data.local.OistarsLocalDatabase
 import com.example.data.local.SecretKeyProvider
@@ -155,5 +157,20 @@ class SecurityAndMigrationTest {
       BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
     }
     assertEquals(expected, BiometricAuthManager.allowedAuthenticators())
+  }
+
+  @Test
+  fun `avatar storage center crops and scales rectangular bitmaps cleanly`() {
+    val wide = Bitmap.createBitmap(800, 400, Bitmap.Config.ARGB_8888)
+    val scaled = AvatarStorageManager.centerCropAndScale(wide, 256)
+    try {
+      assertEquals(256, scaled.width)
+      assertEquals(256, scaled.height)
+    } finally {
+      wide.recycle()
+      if (!scaled.isRecycled) {
+        scaled.recycle()
+      }
+    }
   }
 }

@@ -1,9 +1,15 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,11 +25,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,29 +46,38 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.auth.BiometricAuthManager
+import com.example.data.local.AvatarStorageManager
 import com.example.data.model.CurrencyCode
 import com.example.data.model.SpatialModePreference
 import com.example.data.model.UserProfile
 import com.example.data.model.formatCents
 import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.launch
 import kotlin.math.roundToLong
 
 @Composable
@@ -70,6 +89,7 @@ fun ProfileSettingsScreen(
   isBackendConfigured: Boolean = false,
   isCertificatePinningActive: Boolean = false,
   onSyncRemoteBalance: () -> Unit = {},
+  onAvatarStatusMessage: (String) -> Unit = {},
   onSaveProfile: (
     displayName: String,
     email: String?,
@@ -86,7 +106,32 @@ fun ProfileSettingsScreen(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val userId = firebaseUser?.uid ?: "local"
   val biometricCapability = remember(context) { BiometricAuthManager.checkCapability(context) }
+
+  var avatarVersion by remember(userId) { mutableIntStateOf(0) }
+  val customAvatarFile = remember(userId, avatarVersion) {
+    AvatarStorageManager.existingAvatarFile(context, userId)
+  }
+
+  val photoPickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.PickVisualMedia(),
+  ) { uri: Uri? ->
+    if (uri != null) {
+      scope.launch {
+        AvatarStorageManager.saveAvatarFromUri(context, userId, uri)
+          .onSuccess {
+            avatarVersion += 1
+            onAvatarStatusMessage("Profile avatar updated in private encrypted storage")
+          }
+          .onFailure { err ->
+            onAvatarStatusMessage(err.localizedMessage ?: "Could not update profile avatar")
+          }
+      }
+    }
+  }
+
   var displayName by remember(profile, firebaseUser) {
     mutableStateOf(profile?.displayName ?: firebaseUser?.displayName ?: "Oistars Member")
   }
@@ -120,7 +165,7 @@ fun ProfileSettingsScreen(
     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     verticalArrangement = Arrangement.spacedBy(16.dp),
   ) {
-    // Identity Header Card
+    // Identity Header Card + Zero-Permission Avatar Upload + SF Badges
     item {
       Surface(
         shape = MaterialTheme.shapes.extraLarge,
@@ -128,59 +173,162 @@ fun ProfileSettingsScreen(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
         modifier = Modifier.fillMaxWidth(),
       ) {
-        Row(
+        Column(
           modifier = Modifier.padding(20.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(16.dp),
+          verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-          val photoUrl = firebaseUser?.photoUrl?.toString()
-          if (!photoUrl.isNullOrBlank()) {
-            AsyncImage(
-              model = photoUrl,
-              contentDescription = "User profile avatar",
-              placeholder = painterResource(R.drawable.img_avatar_default_1796979181506),
-              error = painterResource(R.drawable.img_avatar_default_1796979181506),
-              contentScale = ContentScale.Crop,
-              modifier = Modifier.size(64.dp).clip(CircleShape),
-            )
-          } else {
-            Image(
-              painter = painterResource(R.drawable.img_avatar_default_1796979181506),
-              contentDescription = "Default user avatar",
-              contentScale = ContentScale.Crop,
-              modifier = Modifier.size(64.dp).clip(CircleShape),
-            )
-          }
-
-          Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
           ) {
-            Text(
-              text = displayName.ifBlank { "Oistars Member" },
-              style = MaterialTheme.typography.headlineSmall,
-            )
-            Text(
-              text = firebaseUser?.email ?: profile?.email ?: "Verified Google Identity",
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Box(contentAlignment = Alignment.BottomEnd) {
+              val photoUrl = firebaseUser?.photoUrl?.toString()
+              if (customAvatarFile != null) {
+                AsyncImage(
+                  model = ImageRequest.Builder(context)
+                    .data(customAvatarFile)
+                    .memoryCacheKey("avatar_${userId}_$avatarVersion")
+                    .diskCacheKey("avatar_${userId}_$avatarVersion")
+                    .build(),
+                  contentDescription = "Custom profile avatar",
+                  placeholder = painterResource(R.drawable.img_avatar_default_1796979181506),
+                  error = painterResource(R.drawable.img_avatar_default_1796979181506),
+                  contentScale = ContentScale.Crop,
+                  modifier = Modifier.size(72.dp).clip(CircleShape),
+                )
+              } else if (!photoUrl.isNullOrBlank()) {
+                AsyncImage(
+                  model = photoUrl,
+                  contentDescription = "Google profile avatar",
+                  placeholder = painterResource(R.drawable.img_avatar_default_1796979181506),
+                  error = painterResource(R.drawable.img_avatar_default_1796979181506),
+                  contentScale = ContentScale.Crop,
+                  modifier = Modifier.size(72.dp).clip(CircleShape),
+                )
+              } else {
+                Image(
+                  painter = painterResource(R.drawable.img_avatar_default_1796979181506),
+                  contentDescription = "Default user avatar",
+                  contentScale = ContentScale.Crop,
+                  modifier = Modifier.size(72.dp).clip(CircleShape),
+                )
+              }
+              Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(24.dp),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = Icons.Rounded.VerifiedUser,
+                    contentDescription = "SF Verified Identity",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(14.dp),
+                  )
+                }
+              }
+            }
+
+            Column(
+              modifier = Modifier.weight(1f),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-              Icon(
-                imageVector = Icons.Rounded.Shield,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier.size(15.dp),
+              Text(
+                text = displayName.ifBlank { "Oistars Member" },
+                style = MaterialTheme.typography.headlineSmall,
               )
               Text(
-                text = "Credential Manager Authenticated",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.tertiary,
+                text = firebaseUser?.email ?: profile?.email ?: "Verified Google Identity",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Shield,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.tertiary,
+                  modifier = Modifier.size(15.dp),
+                )
+                Text(
+                  text = "Credential Manager Authenticated",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.tertiary,
+                )
+              }
             }
+          }
+
+          // Zero-Permission Photo Picker Avatar Upload Controls
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            OutlinedButton(
+              onClick = {
+                photoPickerLauncher.launch(
+                  PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+              },
+              modifier = Modifier.height(48.dp).testTag("upload_avatar_button"),
+            ) {
+              Icon(Icons.Rounded.AddAPhoto, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(if (customAvatarFile != null) "Change Avatar" else "Upload Avatar")
+            }
+            if (customAvatarFile != null) {
+              TextButton(
+                onClick = {
+                  scope.launch {
+                    AvatarStorageManager.clearAvatar(context, userId)
+                    avatarVersion += 1
+                    onAvatarStatusMessage("Reverted to default identity avatar")
+                  }
+                },
+                modifier = Modifier.height(48.dp).testTag("reset_avatar_button"),
+              ) {
+                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Reset")
+              }
+            }
+          }
+
+          // Spatial Finance (SF) Trust & Capability Badges
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState())
+              .testTag("sf_badges_row"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            SfStatusBadge(
+              code = "SF-XR",
+              label = if (isSpatialUiEnabled) "OpenXR Full" else "XR Ready",
+              icon = Icons.Rounded.ViewInAr,
+              accent = MaterialTheme.colorScheme.primary,
+            )
+            SfStatusBadge(
+              code = "SF-BIO",
+              label = if (biometricCapability.isAvailable && biometricGate) "Bio Active" else "Device Lock",
+              icon = Icons.Rounded.Fingerprint,
+              accent = MaterialTheme.colorScheme.tertiary,
+            )
+            SfStatusBadge(
+              code = "SF-AES",
+              label = "AES-256-GCM",
+              icon = Icons.Rounded.Lock,
+              accent = MaterialTheme.colorScheme.secondary,
+            )
+            SfStatusBadge(
+              code = "SF-TLS",
+              label = if (isCertificatePinningActive) "Pinned TLS" else "HTTPS 1.3",
+              icon = Icons.Rounded.Shield,
+              accent = MaterialTheme.colorScheme.primary,
+            )
           }
         }
       }
@@ -432,5 +580,38 @@ private fun SettingToggleRow(
       Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     Switch(checked = checked, onCheckedChange = onCheckedChange)
+  }
+}
+
+@Composable
+private fun SfStatusBadge(
+  code: String,
+  label: String,
+  icon: ImageVector,
+  accent: Color,
+) {
+  Surface(
+    shape = CircleShape,
+    color = accent.copy(alpha = 0.14f),
+    border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = accent,
+        modifier = Modifier.size(14.dp),
+      )
+      Text(
+        text = "$code · $label",
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = accent,
+      )
+    }
   }
 }

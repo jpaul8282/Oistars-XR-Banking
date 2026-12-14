@@ -313,6 +313,7 @@ private fun OistarsAuthenticatedShell(
         isBackendConfigured = viewModel.isBackendConfigured,
         isCertificatePinningActive = viewModel.isCertificatePinningActive,
         onSyncRemoteBalance = viewModel::syncRemoteBalance,
+        onAvatarStatusMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
         onSaveProfile = { displayName, email, entity, currency, mode, grid, bioGate, alerts, autoApprove, limitCents ->
           runWithBiometricGuard(
             title = "Confirm Account Update",
