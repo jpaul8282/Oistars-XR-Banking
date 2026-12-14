@@ -1,0 +1,14 @@
+{
+  "name": "oistars-xr-billing-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Authenticated Stripe & Firebase billing proxy for Oistars XR Android app",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test server.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

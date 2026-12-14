@@ -1,0 +1,6 @@
+{
+  "name": "Oistars XR",
+  "description": "Spatial XR banking blocks experience using Jetpack Compose and OpenXR for financial tracking, payout destination management, transaction history, and secure user profiles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

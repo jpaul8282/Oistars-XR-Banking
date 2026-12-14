@@ -1,0 +1,1045 @@
+package com.example.data.firebase
+
+import android.content.Context
+import com.example.R
+import com.example.data.local.CachedBalanceSnapshotEntity
+import com.example.data.local.CachedPayoutAuditEntity
+import com.example.data.local.KeystoreCryptoManager
+import com.example.data.local.LocalCacheDao
+import com.example.data.local.OistarsLocalDatabase
+import com.example.data.model.AccentColorKey
+import com.example.data.model.BankTransaction
+import com.example.data.model.BankingBlock
+import com.example.data.model.BlockStatus
+import com.example.data.model.BlockType
+import com.example.data.model.CurrencyCode
+import com.example.data.model.PayoutDestination
+import com.example.data.model.PayoutRailType
+import com.example.data.model.SensitiveInputValidator
+import com.example.data.model.SpatialModePreference
+import com.example.data.model.TransactionStatus
+import com.example.data.model.TransactionType
+import com.example.data.model.UserProfile
+import com.example.data.model.VerificationStatus
+import com.example.data.model.generateReferenceCode
+import com.example.data.network.BillingBackendClient
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import java.util.UUID
+
+class OistarsRepository(
+  private val db: FirebaseFirestore,
+  private val auth: FirebaseAuth = Firebase.auth,
+  private val billingClient: BillingBackendClient? = null,
+  private val localCacheDao: LocalCacheDao? = null,
+  private val cryptoManager: KeystoreCryptoManager? = null,
+) {
+  constructor(
+    context: Context,
+  ) : this(
+    db = FirebaseFirestore.getInstance(
+      context.applicationContext.getString(R.string.firestore_database_id),
+    ),
+    auth = Firebase.auth,
+    billingClient = BillingBackendClient(),
+    localCacheDao = OistarsLocalDatabase.getInstance(context.applicationContext).localCacheDao(),
+    cryptoManager = KeystoreCryptoManager(),
+  )
+
+  fun isBackendConfigured(): Boolean = billingClient?.isConfigured() == true
+
+  fun isCertificatePinningActive(): Boolean = billingClient?.isCertificatePinningActive() == true
+
+  suspend fun clearLocalSensitiveCache(userId: String) {
+    localCacheDao?.clearPayoutAuditsForUser(userId)
+    localCacheDao?.clearBalanceSnapshotsForUser(userId)
+  }
+
+  private fun requireUserId(): String =
+    auth.currentUser?.uid
+      ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+
+  private fun <T> Flow<T>.withFirestoreErrorLogging(
+    uid: String,
+    operationType: OperationType,
+    path: String,
+  ): Flow<T> = catch { error ->
+    val firestoreError =
+      generateSequence(error) { it.cause }
+        .filterIsInstance<FirebaseFirestoreException>()
+        .firstOrNull()
+    if (firestoreError == null && error is CancellationException) throw error
+    val exceptionToLog = firestoreError ?: (error as? Exception)
+    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+      handleFirestoreError(exceptionToLog, operationType, path)
+    }
+    throw error
+  }
+
+  fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
+    val uid = requireUserId()
+    check(uid == userId) { "Authenticated user mismatch." }
+    val path = "users/$uid"
+    emitAll(
+      db.collection("users")
+        .document(uid)
+        .snapshots()
+        .map { snapshot ->
+          if (snapshot.exists()) {
+            snapshot.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          } else {
+            null
+          }
+        }
+        .withFirestoreErrorLogging(uid, OperationType.GET, path),
+    )
+  }
+
+  fun observeBankingBlocks(userId: String): Flow<List<BankingBlock>> = flow {
+    val uid = requireUserId()
+    check(uid == userId) { "Authenticated user mismatch." }
+    val path = "users/$uid/banking_blocks"
+    emitAll(
+      db.collection("users")
+        .document(uid)
+        .collection("banking_blocks")
+        .orderBy("spatialOrder", Query.Direction.ASCENDING)
+        .snapshots()
+        .map { snapshot ->
+          snapshot.toObjects(BankingBlock::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+        .withFirestoreErrorLogging(uid, OperationType.LIST, path),
+    )
+  }
+
+  fun observePayoutDestinations(userId: String): Flow<List<PayoutDestination>> = flow {
+    val uid = requireUserId()
+    check(uid == userId) { "Authenticated user mismatch." }
+    val path = "users/$uid/payout_destinations"
+    emitAll(
+      db.collection("users")
+        .document(uid)
+        .collection("payout_destinations")
+        .orderBy("createdAt", Query.Direction.DESCENDING)
+        .snapshots()
+        .map { snapshot ->
+          snapshot.toObjects(
+            PayoutDestination::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+          )
+        }
+        .withFirestoreErrorLogging(uid, OperationType.LIST, path),
+    )
+  }
+
+  fun observeTransactions(userId: String): Flow<List<BankTransaction>> = flow {
+    val uid = requireUserId()
+    check(uid == userId) { "Authenticated user mismatch." }
+    val path = "users/$uid/transactions"
+    emitAll(
+      db.collection("users")
+        .document(uid)
+        .collection("transactions")
+        .orderBy("createdAt", Query.Direction.DESCENDING)
+        .snapshots()
+        .map { snapshot ->
+          snapshot.toObjects(BankTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+        .withFirestoreErrorLogging(uid, OperationType.LIST, path),
+    )
+  }
+
+  suspend fun ensureUserProfileExists(
+    displayName: String,
+    email: String?,
+  ): Result<Unit> {
+    var docPath = "users/unauthenticated"
+    return try {
+      val uid = requireUserId()
+      val docRef = db.collection("users").document(uid)
+      docPath = docRef.path
+      val existing = docRef.get().await()
+      if (!existing.exists()) {
+        val safeName = displayName.trim().ifBlank { "Oistars Member" }.take(60)
+        val payload =
+          mapOf(
+            "userId" to uid,
+            "displayName" to safeName,
+            "email" to email?.trim()?.take(120)?.takeIf { it.isNotEmpty() },
+            "businessEntity" to "Oistars Workspace",
+            "preferredCurrency" to CurrencyCode.USD.name,
+            "spatialModeDefault" to SpatialModePreference.FULL_SPACE.name,
+            "spatialGridEnabled" to true,
+            "biometricGateEnabled" to true,
+            "payoutAlertsEnabled" to true,
+            "autoApproveSmallPayouts" to false,
+            "dailyPayoutLimitCents" to 2_500_000L,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ).filterValues { it != null }
+        docRef.set(payload).await()
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun saveUserProfile(
+    displayName: String,
+    email: String?,
+    businessEntity: String?,
+    preferredCurrency: CurrencyCode,
+    spatialModeDefault: SpatialModePreference,
+    spatialGridEnabled: Boolean,
+    biometricGateEnabled: Boolean,
+    payoutAlertsEnabled: Boolean,
+    autoApproveSmallPayouts: Boolean,
+    dailyPayoutLimitCents: Long,
+  ): Result<Unit> {
+    var docPath = "users/unauthenticated"
+    return try {
+      val uid = requireUserId()
+      val cleanName = displayName.trim().take(60)
+      require(cleanName.isNotEmpty()) { "Display name cannot be empty." }
+      require(dailyPayoutLimitCents in 1_000L..10_000_000_00L) {
+        "Daily payout limit must be between $10 and $100,000,000."
+      }
+      val docRef = db.collection("users").document(uid)
+      docPath = docRef.path
+      val existing = docRef.get().await()
+      val cleanEntity = businessEntity?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+      val cleanEmail = email?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
+
+      if (!existing.exists()) {
+        val createPayload =
+          mapOf(
+            "userId" to uid,
+            "displayName" to cleanName,
+            "email" to cleanEmail,
+            "businessEntity" to cleanEntity,
+            "preferredCurrency" to preferredCurrency.name,
+            "spatialModeDefault" to spatialModeDefault.name,
+            "spatialGridEnabled" to spatialGridEnabled,
+            "biometricGateEnabled" to biometricGateEnabled,
+            "payoutAlertsEnabled" to payoutAlertsEnabled,
+            "autoApproveSmallPayouts" to autoApproveSmallPayouts,
+            "dailyPayoutLimitCents" to dailyPayoutLimitCents,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ).filterValues { it != null }
+        docRef.set(createPayload).await()
+      } else {
+        val updatePayload =
+          mutableMapOf<String, Any>(
+            "displayName" to cleanName,
+            "preferredCurrency" to preferredCurrency.name,
+            "spatialModeDefault" to spatialModeDefault.name,
+            "spatialGridEnabled" to spatialGridEnabled,
+            "biometricGateEnabled" to biometricGateEnabled,
+            "payoutAlertsEnabled" to payoutAlertsEnabled,
+            "autoApproveSmallPayouts" to autoApproveSmallPayouts,
+            "dailyPayoutLimitCents" to dailyPayoutLimitCents,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        if (cleanEmail != null) updatePayload["email"] = cleanEmail
+        if (cleanEntity != null) updatePayload["businessEntity"] = cleanEntity
+        docRef.update(updatePayload).await()
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun createBankingBlock(
+    blockName: String,
+    blockType: BlockType,
+    initialBalanceCents: Long,
+    allocatedLimitCents: Long,
+    currency: CurrencyCode,
+    accentColorKey: AccentColorKey,
+    spatialOrder: Long,
+    spatialDepthDp: Long,
+  ): Result<Unit> {
+    var docPath = "users/unauthenticated/banking_blocks"
+    return try {
+      val uid = requireUserId()
+      val cleanName = blockName.trim().take(60)
+      require(cleanName.isNotEmpty()) { "Block name is required." }
+      require(initialBalanceCents in 0L..100_000_000_00L) { "Initial balance out of range." }
+      require(allocatedLimitCents in 0L..100_000_000_00L) { "Allocated limit out of range." }
+      val safeOrder = spatialOrder.coerceIn(0L, 1000L)
+      val safeDepth = spatialDepthDp.coerceIn(0L, 400L)
+
+      val docRef = db.collection("users").document(uid).collection("banking_blocks").document()
+      docPath = docRef.path
+      val payload =
+        mapOf(
+          "blockName" to cleanName,
+          "blockType" to blockType.name,
+          "balanceCents" to initialBalanceCents,
+          "allocatedLimitCents" to allocatedLimitCents,
+          "currency" to currency.name,
+          "accentColorKey" to accentColorKey.name,
+          "spatialOrder" to safeOrder,
+          "spatialDepthDp" to safeDepth,
+          "status" to BlockStatus.ACTIVE.name,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+      docRef.set(payload).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updateBankingBlock(
+    blockId: String,
+    blockName: String,
+    blockType: BlockType,
+    allocatedLimitCents: Long,
+    currency: CurrencyCode,
+    accentColorKey: AccentColorKey,
+    spatialOrder: Long,
+    spatialDepthDp: Long,
+    status: BlockStatus,
+  ): Result<Unit> {
+    var docPath = "users/unauthenticated/banking_blocks/$blockId"
+    return try {
+      val uid = requireUserId()
+      require(blockId.isNotBlank()) { "Block ID is required." }
+      val cleanName = blockName.trim().take(60)
+      require(cleanName.isNotEmpty()) { "Block name is required." }
+      require(allocatedLimitCents in 0L..100_000_000_00L) { "Allocated limit out of range." }
+
+      val docRef = db.collection("users").document(uid).collection("banking_blocks").document(blockId)
+      docPath = docRef.path
+      docRef.update(
+        mapOf(
+          "blockName" to cleanName,
+          "blockType" to blockType.name,
+          "allocatedLimitCents" to allocatedLimitCents,
+          "currency" to currency.name,
+          "accentColorKey" to accentColorKey.name,
+          "spatialOrder" to spatialOrder.coerceIn(0L, 1000L),
+          "spatialDepthDp" to spatialDepthDp.coerceIn(0L, 400L),
+          "status" to status.name,
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      ).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun deleteBankingBlock(blockId: String): Result<Unit> {
+    var docPath = "users/unauthenticated/banking_blocks/$blockId"
+    return try {
+      val uid = requireUserId()
+      require(blockId.isNotBlank()) { "Block ID is required." }
+      val docRef = db.collection("users").document(uid).collection("banking_blocks").document(blockId)
+      docPath = docRef.path
+      docRef.delete().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun createPayoutDestination(
+    label: String,
+    institutionName: String,
+    railType: PayoutRailType,
+    accountLast4: String,
+    routingHint: String?,
+    currency: CurrencyCode,
+    primaryDefault: Boolean,
+  ): Result<Unit> {
+    var docPath = "users/unauthenticated/payout_destinations"
+    return try {
+      val uid = requireUserId()
+      val cleanLabel = label.trim().take(60)
+      val cleanInstitution = institutionName.trim().take(60)
+      val cleanLast4 = accountLast4.trim().filter { it.isLetterOrDigit() }.takeLast(4)
+      require(cleanLabel.length >= 2) { "Destination label must be at least 2 characters." }
+      require(cleanInstitution.length >= 2) { "Institution name must be at least 2 characters." }
+      require(cleanLast4.length == 4) { "Account last 4 must be 4 alphanumeric characters." }
+      require(
+        !SensitiveInputValidator.containsDisallowedSensitiveData(cleanLabel) &&
+          !SensitiveInputValidator.containsDisallowedSensitiveData(cleanInstitution) &&
+          !SensitiveInputValidator.containsDisallowedSensitiveData(routingHint),
+      ) {
+        "Do not store full PAN, CVC, IBAN, or secret keys. Enter only last 4 digits and a masked hint."
+      }
+
+      val collRef = db.collection("users").document(uid).collection("payout_destinations")
+      val newDocRef = collRef.document()
+      docPath = newDocRef.path
+
+      val batch = db.batch()
+      if (primaryDefault) {
+        val existingDocs = collRef.get().await()
+        for (doc in existingDocs.documents) {
+          if (doc.getBoolean("primaryDefault") == true) {
+            batch.update(
+              doc.reference,
+              mapOf("primaryDefault" to false, "updatedAt" to FieldValue.serverTimestamp()),
+            )
+          }
+        }
+      }
+
+      val payload =
+        mapOf(
+          "label" to cleanLabel,
+          "institutionName" to cleanInstitution,
+          "railType" to railType.name,
+          "accountLast4" to cleanLast4,
+          "routingHint" to routingHint?.trim()?.take(32)?.takeIf { it.isNotEmpty() },
+          "currency" to currency.name,
+          "primaryDefault" to primaryDefault,
+          "verificationStatus" to VerificationStatus.VERIFIED.name,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ).filterValues { it != null }
+
+      batch.set(newDocRef, payload)
+      batch.commit().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun setPrimaryPayoutDestination(destinationId: String): Result<Unit> {
+    var docPath = "users/unauthenticated/payout_destinations/$destinationId"
+    return try {
+      val uid = requireUserId()
+      require(destinationId.isNotBlank()) { "Destination ID is required." }
+      val collRef = db.collection("users").document(uid).collection("payout_destinations")
+      docPath = collRef.document(destinationId).path
+
+      val existingDocs = collRef.get().await()
+      val batch = db.batch()
+      for (doc in existingDocs.documents) {
+        val shouldBePrimary = doc.id == destinationId
+        val currentlyPrimary = doc.getBoolean("primaryDefault") == true
+        if (shouldBePrimary != currentlyPrimary) {
+          batch.update(
+            doc.reference,
+            mapOf("primaryDefault" to shouldBePrimary, "updatedAt" to FieldValue.serverTimestamp()),
+          )
+        }
+      }
+      batch.commit().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updatePayoutDestination(
+    destinationId: String,
+    label: String,
+    institutionName: String,
+    railType: PayoutRailType,
+    accountLast4: String,
+    routingHint: String?,
+    currency: CurrencyCode,
+    verificationStatus: VerificationStatus,
+  ): Result<Unit> {
+    var docPath = "users/unauthenticated/payout_destinations/$destinationId"
+    return try {
+      val uid = requireUserId()
+      require(destinationId.isNotBlank()) { "Destination ID is required." }
+      val cleanLabel = label.trim().take(60)
+      val cleanInstitution = institutionName.trim().take(60)
+      val cleanLast4 = accountLast4.trim().filter { it.isLetterOrDigit() }.takeLast(4)
+      require(cleanLabel.length >= 2) { "Destination label must be at least 2 characters." }
+      require(cleanInstitution.length >= 2) { "Institution name must be at least 2 characters." }
+      require(cleanLast4.length == 4) { "Account last 4 must be 4 alphanumeric characters." }
+      require(
+        !SensitiveInputValidator.containsDisallowedSensitiveData(cleanLabel) &&
+          !SensitiveInputValidator.containsDisallowedSensitiveData(cleanInstitution) &&
+          !SensitiveInputValidator.containsDisallowedSensitiveData(routingHint),
+      ) {
+        "Do not store full PAN, CVC, IBAN, or secret keys. Enter only last 4 digits and a masked hint."
+      }
+
+      val docRef = db.collection("users").document(uid).collection("payout_destinations").document(destinationId)
+      docPath = docRef.path
+      val updates =
+        mutableMapOf<String, Any>(
+          "label" to cleanLabel,
+          "institutionName" to cleanInstitution,
+          "railType" to railType.name,
+          "accountLast4" to cleanLast4,
+          "currency" to currency.name,
+          "verificationStatus" to verificationStatus.name,
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+      routingHint?.trim()?.take(32)?.takeIf { it.isNotEmpty() }?.let { updates["routingHint"] = it }
+      docRef.update(updates).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun deletePayoutDestination(destinationId: String): Result<Unit> {
+    var docPath = "users/unauthenticated/payout_destinations/$destinationId"
+    return try {
+      val uid = requireUserId()
+      require(destinationId.isNotBlank()) { "Destination ID is required." }
+      val docRef = db.collection("users").document(uid).collection("payout_destinations").document(destinationId)
+      docPath = docRef.path
+      docRef.delete().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun executeFinancialTransaction(
+    title: String,
+    txType: TransactionType,
+    amountCents: Long,
+    currency: CurrencyCode,
+    sourceBlock: BankingBlock?,
+    targetBlock: BankingBlock? = null,
+    destination: PayoutDestination? = null,
+    category: String,
+    note: String?,
+    status: TransactionStatus = TransactionStatus.COMPLETED,
+  ): Result<Unit> {
+    var docPath = "users/unauthenticated/transactions"
+    return try {
+      val uid = requireUserId()
+      val cleanTitle = title.trim().take(80)
+      val cleanCategory = category.trim().ifBlank { txType.label }.take(40)
+      require(cleanTitle.isNotEmpty()) { "Transaction title is required." }
+      require(amountCents in 1L..100_000_000_00L) { "Amount must be greater than zero." }
+      require(
+        !SensitiveInputValidator.containsDisallowedSensitiveData(cleanTitle) &&
+          !SensitiveInputValidator.containsDisallowedSensitiveData(note),
+      ) {
+        "Sensitive PAN, CVC, IBAN, or secret keys cannot be stored in transaction fields."
+      }
+
+      val idempotencyKey = UUID.randomUUID().toString()
+      var resolvedStatus = status
+      var remotePayoutId: String? = null
+
+      // When authenticated billing backend is configured, route Stripe PaymentIntent / Payout
+      // creation through the backend so secret keys stay strictly on the server.
+      if (billingClient?.isConfigured() == true) {
+        when {
+          txType == TransactionType.DEPOSIT -> {
+            val piResult = billingClient.createPaymentIntent(
+              amountCents = amountCents,
+              currency = currency.name,
+              description = cleanTitle,
+              idempotencyKey = idempotencyKey,
+            ).getOrThrow()
+            remotePayoutId = piResult.paymentIntentId
+            if (piResult.status != "succeeded") {
+              resolvedStatus = TransactionStatus.PENDING
+            }
+          }
+          (txType == TransactionType.PAYOUT || txType == TransactionType.BILLING_SETTLEMENT) && destination != null -> {
+            val payoutResult = billingClient.createPayout(
+              amountCents = amountCents,
+              currency = currency.name,
+              destinationId = destination.id,
+              description = cleanTitle,
+              idempotencyKey = idempotencyKey,
+            ).getOrThrow()
+            remotePayoutId = payoutResult.payoutId
+            resolvedStatus = when (payoutResult.status) {
+              "paid" -> TransactionStatus.COMPLETED
+              "canceled", "failed" -> TransactionStatus.CANCELLED
+              else -> TransactionStatus.PENDING
+            }
+          }
+        }
+      }
+
+      val userDoc = db.collection("users").document(uid)
+      val txRef = userDoc.collection("transactions").document()
+      docPath = txRef.path
+
+      val batch = db.batch()
+
+      when (txType) {
+        TransactionType.DEPOSIT -> {
+          if (sourceBlock != null) {
+            val blockRef = userDoc.collection("banking_blocks").document(sourceBlock.id)
+            val newBalance = (sourceBlock.balanceCents + amountCents).coerceAtMost(100_000_000_00L)
+            batch.update(
+              blockRef,
+              mapOf("balanceCents" to newBalance, "updatedAt" to FieldValue.serverTimestamp()),
+            )
+          }
+        }
+
+        TransactionType.PAYOUT, TransactionType.BILLING_SETTLEMENT -> {
+          if (sourceBlock != null) {
+            require(sourceBlock.statusEnum != BlockStatus.LOCKED) {
+              "${sourceBlock.blockName} is locked and cannot authorize outgoing payouts."
+            }
+            require(sourceBlock.balanceCents >= amountCents) {
+              "Insufficient funds in ${sourceBlock.blockName}."
+            }
+            val blockRef = userDoc.collection("banking_blocks").document(sourceBlock.id)
+            val newBalance = sourceBlock.balanceCents - amountCents
+            batch.update(
+              blockRef,
+              mapOf("balanceCents" to newBalance, "updatedAt" to FieldValue.serverTimestamp()),
+            )
+          }
+        }
+
+        TransactionType.BLOCK_TRANSFER -> {
+          require(sourceBlock != null && targetBlock != null) {
+            "Both source and target banking blocks are required for a transfer."
+          }
+          require(sourceBlock.id != targetBlock.id) {
+            "Choose two different banking blocks for a transfer."
+          }
+          require(sourceBlock.statusEnum != BlockStatus.LOCKED) {
+            "${sourceBlock.blockName} is locked."
+          }
+          require(sourceBlock.balanceCents >= amountCents) {
+            "Insufficient funds in ${sourceBlock.blockName}."
+          }
+          val srcRef = userDoc.collection("banking_blocks").document(sourceBlock.id)
+          val dstRef = userDoc.collection("banking_blocks").document(targetBlock.id)
+          batch.update(
+            srcRef,
+            mapOf(
+              "balanceCents" to (sourceBlock.balanceCents - amountCents),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+          )
+          batch.update(
+            dstRef,
+            mapOf(
+              "balanceCents" to (targetBlock.balanceCents + amountCents).coerceAtMost(100_000_000_00L),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+          )
+        }
+      }
+
+      val destId = destination?.id ?: targetBlock?.id
+      val destLabel = destination?.label ?: targetBlock?.blockName
+
+      val refCode = generateReferenceCode()
+      val txPayload =
+        mapOf(
+          "title" to cleanTitle,
+          "txType" to txType.name,
+          "amountCents" to amountCents,
+          "currency" to currency.name,
+          "sourceBlockId" to sourceBlock?.id?.takeIf { it.isNotBlank() },
+          "sourceBlockName" to sourceBlock?.blockName?.take(60)?.takeIf { it.isNotBlank() },
+          "destinationId" to destId?.takeIf { it.isNotBlank() },
+          "destinationLabel" to destLabel?.take(60)?.takeIf { it.isNotBlank() },
+          "category" to cleanCategory,
+          "note" to note?.trim()?.take(200)?.takeIf { it.isNotEmpty() },
+          "status" to resolvedStatus.name,
+          "referenceCode" to refCode,
+          "remotePayoutId" to remotePayoutId,
+          "idempotencyKey" to idempotencyKey,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ).filterValues { it != null }
+
+      batch.set(txRef, txPayload)
+      batch.commit().await()
+
+      // Store Keystore-encrypted local audit receipt for offline verification
+      cacheEncryptedAuditReceipt(
+        txId = txRef.id,
+        uid = uid,
+        amountCents = amountCents,
+        currency = currency.name,
+        summary = "$cleanTitle (${txType.label})",
+        reference = remotePayoutId ?: refCode,
+        status = resolvedStatus.name,
+        idempotencyKey = idempotencyKey,
+      )
+
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  private suspend fun cacheEncryptedAuditReceipt(
+    txId: String,
+    uid: String,
+    amountCents: Long,
+    currency: String,
+    summary: String,
+    reference: String,
+    status: String,
+    idempotencyKey: String?,
+  ) {
+    val dao = localCacheDao ?: return
+    val crypto = cryptoManager ?: return
+    runCatching {
+      dao.upsertPayoutAudit(
+        CachedPayoutAuditEntity(
+          id = txId,
+          userId = uid,
+          amountCents = amountCents,
+          currency = currency,
+          encryptedSummary = crypto.encrypt(summary),
+          encryptedReference = crypto.encrypt(reference),
+          status = status,
+          createdAtEpochMs = System.currentTimeMillis(),
+          idempotencyKey = idempotencyKey,
+          remoteStatus = status,
+          reconciledAtEpochMs = System.currentTimeMillis(),
+        ),
+      )
+    }
+  }
+
+  suspend fun reconcileTransaction(transaction: BankTransaction): Result<TransactionStatus> {
+    var docPath = "users/unauthenticated/transactions/${transaction.id}"
+    return try {
+      val uid = requireUserId()
+      val payoutId = transaction.remotePayoutId
+      require(!payoutId.isNullOrBlank()) { "Transaction has no remote Stripe payout reference." }
+      val backend = billingClient?.takeIf { it.isConfigured() }
+        ?: throw IllegalStateException("Authenticated billing backend URL is not configured.")
+      val remote = backend.reconcilePayout(payoutId).getOrThrow()
+      val mapped = when (remote.status) {
+        "paid" -> TransactionStatus.COMPLETED
+        "canceled", "failed" -> TransactionStatus.CANCELLED
+        else -> TransactionStatus.PENDING
+      }
+      if (mapped != transaction.statusEnum) {
+        val docRef = db.collection("users").document(uid).collection("transactions").document(transaction.id)
+        docPath = docRef.path
+        docRef.update(
+          mapOf("status" to mapped.name, "updatedAt" to FieldValue.serverTimestamp()),
+        ).await()
+      }
+      localCacheDao?.updateReconciledStatus(
+        id = transaction.id,
+        remoteStatus = remote.status,
+        status = mapped.name,
+        reconciledAtEpochMs = System.currentTimeMillis(),
+      )
+      Result.success(mapped)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun syncRemoteBalance(): Result<Unit> {
+    return try {
+      val uid = requireUserId()
+      val backend = billingClient?.takeIf { it.isConfigured() }
+        ?: return Result.failure(IllegalStateException("Authenticated billing backend URL is not configured."))
+      val remote = backend.fetchBalance().getOrThrow()
+      val now = System.currentTimeMillis()
+      val entities = remote.available.map { avail ->
+        val pendingAmount = remote.pending.firstOrNull { it.currency == avail.currency }?.amountCents ?: 0L
+        CachedBalanceSnapshotEntity(
+          id = "${uid}_${avail.currency}",
+          userId = uid,
+          currency = avail.currency,
+          availableCents = avail.amountCents,
+          pendingCents = pendingAmount,
+          updatedAtEpochMs = now,
+        )
+      }
+      localCacheDao?.upsertBalanceSnapshots(entities)
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  suspend fun settleOrCancelPendingTransaction(
+    transactionId: String,
+    newStatus: TransactionStatus,
+    note: String? = null,
+    remotePayoutId: String? = null,
+  ): Result<Unit> {
+    var docPath = "users/unauthenticated/transactions/$transactionId"
+    return try {
+      val uid = requireUserId()
+      require(transactionId.isNotBlank()) { "Transaction ID is required." }
+      require(newStatus == TransactionStatus.COMPLETED || newStatus == TransactionStatus.CANCELLED) {
+        "Pending transactions can only be settled or cancelled."
+      }
+      if (newStatus == TransactionStatus.CANCELLED &&
+        !remotePayoutId.isNullOrBlank() &&
+        billingClient?.isConfigured() == true
+      ) {
+        billingClient.cancelPayout(remotePayoutId).getOrThrow()
+      }
+      val docRef = db.collection("users").document(uid).collection("transactions").document(transactionId)
+      docPath = docRef.path
+      val updates =
+        mutableMapOf<String, Any>(
+          "status" to newStatus.name,
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+      note?.trim()?.take(200)?.takeIf { it.isNotEmpty() }?.let { updates["note"] = it }
+      docRef.update(updates).await()
+      localCacheDao?.updateReconciledStatus(
+        id = transactionId,
+        remoteStatus = newStatus.name,
+        status = newStatus.name,
+        reconciledAtEpochMs = System.currentTimeMillis(),
+      )
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updateTransactionNote(transactionId: String, note: String): Result<Unit> {
+    var docPath = "users/unauthenticated/transactions/$transactionId"
+    return try {
+      val uid = requireUserId()
+      require(transactionId.isNotBlank()) { "Transaction ID is required." }
+      val cleanNote = note.trim().take(200)
+      val docRef = db.collection("users").document(uid).collection("transactions").document(transactionId)
+      docPath = docRef.path
+      docRef.update(
+        mapOf("note" to cleanNote, "updatedAt" to FieldValue.serverTimestamp()),
+      ).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun deleteTransaction(transactionId: String): Result<Unit> {
+    var docPath = "users/unauthenticated/transactions/$transactionId"
+    return try {
+      val uid = requireUserId()
+      require(transactionId.isNotBlank()) { "Transaction ID is required." }
+      val docRef = db.collection("users").document(uid).collection("transactions").document(transactionId)
+      docPath = docRef.path
+      docRef.delete().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun initializeStarterVault(): Result<Unit> {
+    var docPath = "users/unauthenticated/banking_blocks"
+    return try {
+      val uid = requireUserId()
+      val userDoc = db.collection("users").document(uid)
+      docPath = userDoc.path
+      val batch = db.batch()
+
+      val block1 = userDoc.collection("banking_blocks").document()
+      val block2 = userDoc.collection("banking_blocks").document()
+      val block3 = userDoc.collection("banking_blocks").document()
+
+      batch.set(
+        block1,
+        mapOf(
+          "blockName" to "Primary Treasury Block",
+          "blockType" to BlockType.TREASURY.name,
+          "balanceCents" to 4_250_000L,
+          "allocatedLimitCents" to 10_000_000L,
+          "currency" to CurrencyCode.USD.name,
+          "accentColorKey" to AccentColorKey.CYAN.name,
+          "spatialOrder" to 0L,
+          "spatialDepthDp" to 30L,
+          "status" to BlockStatus.ACTIVE.name,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      )
+      batch.set(
+        block2,
+        mapOf(
+          "blockName" to "Payout Clearing Reserve",
+          "blockType" to BlockType.PAYOUT_RESERVE.name,
+          "balanceCents" to 1_680_000L,
+          "allocatedLimitCents" to 3_000_000L,
+          "currency" to CurrencyCode.USD.name,
+          "accentColorKey" to AccentColorKey.GOLD.name,
+          "spatialOrder" to 1L,
+          "spatialDepthDp" to 85L,
+          "status" to BlockStatus.ACTIVE.name,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      )
+      batch.set(
+        block3,
+        mapOf(
+          "blockName" to "XR Liquidity Yield",
+          "blockType" to BlockType.YIELD.name,
+          "balanceCents" to 2_940_000L,
+          "allocatedLimitCents" to 5_000_000L,
+          "currency" to CurrencyCode.USD.name,
+          "accentColorKey" to AccentColorKey.EMERALD.name,
+          "spatialOrder" to 2L,
+          "spatialDepthDp" to 140L,
+          "status" to BlockStatus.ACTIVE.name,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      )
+
+      val dest1 = userDoc.collection("payout_destinations").document()
+      val dest2 = userDoc.collection("payout_destinations").document()
+      batch.set(
+        dest1,
+        mapOf(
+          "label" to "Chase Commercial Checking",
+          "institutionName" to "JPMorgan Chase",
+          "railType" to PayoutRailType.ACH.name,
+          "accountLast4" to "4829",
+          "routingHint" to "•••• 0210",
+          "currency" to CurrencyCode.USD.name,
+          "primaryDefault" to true,
+          "verificationStatus" to VerificationStatus.VERIFIED.name,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      )
+      batch.set(
+        dest2,
+        mapOf(
+          "label" to "Mercury Operating Wire",
+          "institutionName" to "Mercury Financial",
+          "railType" to PayoutRailType.WIRE.name,
+          "accountLast4" to "9104",
+          "routingHint" to "•••• 8812",
+          "currency" to CurrencyCode.USD.name,
+          "primaryDefault" to false,
+          "verificationStatus" to VerificationStatus.VERIFIED.name,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      )
+
+      val tx1 = userDoc.collection("transactions").document()
+      val tx2 = userDoc.collection("transactions").document()
+      batch.set(
+        tx1,
+        mapOf(
+          "title" to "Oistars Q4 Settlement",
+          "txType" to TransactionType.PAYOUT.name,
+          "amountCents" to 245_000L,
+          "currency" to CurrencyCode.USD.name,
+          "sourceBlockId" to block2.id,
+          "sourceBlockName" to "Payout Clearing Reserve",
+          "destinationId" to dest1.id,
+          "destinationLabel" to "Chase Commercial Checking",
+          "category" to "Vendor Settlement",
+          "note" to "Scheduled OpenXR clearing batch",
+          "status" to TransactionStatus.PENDING.name,
+          "referenceCode" to generateReferenceCode(),
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      )
+      batch.set(
+        tx2,
+        mapOf(
+          "title" to "Treasury Liquidity Funding",
+          "txType" to TransactionType.DEPOSIT.name,
+          "amountCents" to 1_250_000L,
+          "currency" to CurrencyCode.USD.name,
+          "sourceBlockId" to block1.id,
+          "sourceBlockName" to "Primary Treasury Block",
+          "category" to "Capital Inflow",
+          "note" to "Initial workspace funding block",
+          "status" to TransactionStatus.COMPLETED.name,
+          "referenceCode" to generateReferenceCode(),
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      )
+
+      batch.commit().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  fun Timestamp?.fallbackDateMillis(): Long = this?.toDate()?.time ?: System.currentTimeMillis()
+}

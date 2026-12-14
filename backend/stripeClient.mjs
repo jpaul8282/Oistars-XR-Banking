@@ -1,0 +1,201 @@
+import crypto from "node:crypto";
+
+const STRIPE_API_BASE = "https://api.stripe.com/v1";
+
+export class StripeGatewayError extends Error {
+  constructor(message, statusCode = 502, code = "stripe_error") {
+    super(message);
+    this.name = "StripeGatewayError";
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+function encodeFormBody(params) {
+  const form = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null) continue;
+    if (typeof value === "object" && !Array.isArray(value)) {
+      for (const [subKey, subValue] of Object.entries(value)) {
+        if (subValue !== undefined && subValue !== null) {
+          form.append(`${key}[${subKey}]`, String(subValue));
+        }
+      }
+    } else {
+      form.append(key, String(value));
+    }
+  }
+  return form.toString();
+}
+
+export function createStripeClient({
+  secretKey,
+  webhookSecret = "",
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  async function requestStripe(method, path, { params = null, idempotencyKey = null, stripeAccount = null } = {}) {
+    if (!secretKey || !(secretKey.startsWith("sk_") || secretKey.startsWith("rk_"))) {
+      throw new StripeGatewayError("Server Stripe credentials are not configured.", 503, "stripe_unconfigured");
+    }
+
+    const headers = {
+      Authorization: `Bearer ${secretKey}`,
+    };
+    if (idempotencyKey) {
+      headers["Idempotency-Key"] = idempotencyKey;
+    }
+    if (stripeAccount) {
+      headers["Stripe-Account"] = stripeAccount;
+    }
+
+    const init = { method, headers };
+    if (params && (method === "POST" || method === "PUT")) {
+      headers["Content-Type"] = "application/x-www-form-urlencoded";
+      init.body = encodeFormBody(params);
+    }
+
+    const response = await fetchImpl(`${STRIPE_API_BASE}${path}`, init);
+    const rawText = await response.text();
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      parsed = { error: { message: "Unexpected non-JSON response from Stripe." } };
+    }
+
+    if (!response.ok) {
+      const msg = parsed?.error?.message || `Stripe API error (${response.status})`;
+      const code = parsed?.error?.code || "stripe_api_error";
+      throw new StripeGatewayError(msg, response.status >= 400 && response.status < 500 ? 400 : 502, code);
+    }
+    return parsed;
+  }
+
+  return {
+    async createPaymentIntent({ amountCents, currency, uid, description, idempotencyKey, stripeAccount }) {
+      const pi = await requestStripe("POST", "/payment_intents", {
+        idempotencyKey,
+        stripeAccount,
+        params: {
+          amount: amountCents,
+          currency: currency.toLowerCase(),
+          description: description || "Oistars XR vault funding",
+          "automatic_payment_methods[enabled]": "true",
+          metadata: {
+            firebase_uid: uid,
+          },
+        },
+      });
+      return {
+        id: pi.id,
+        clientSecret: pi.client_secret,
+        amountCents: pi.amount,
+        currency: String(pi.currency || currency).toUpperCase(),
+        status: pi.status,
+      };
+    },
+
+    async getBalance({ stripeAccount } = {}) {
+      const bal = await requestStripe("GET", "/balance", { stripeAccount });
+      return {
+        available: Array.isArray(bal.available)
+          ? bal.available.map((entry) => ({
+              amountCents: entry.amount,
+              currency: String(entry.currency || "usd").toUpperCase(),
+            }))
+          : [],
+        pending: Array.isArray(bal.pending)
+          ? bal.pending.map((entry) => ({
+              amountCents: entry.amount,
+              currency: String(entry.currency || "usd").toUpperCase(),
+            }))
+          : [],
+      };
+    },
+
+    async createPayout({ amountCents, currency, destinationId, uid, description, idempotencyKey, stripeAccount }) {
+      const payout = await requestStripe("POST", "/payouts", {
+        idempotencyKey,
+        stripeAccount,
+        params: {
+          amount: amountCents,
+          currency: currency.toLowerCase(),
+          description: description || "Oistars XR treasury payout",
+          metadata: {
+            firebase_uid: uid,
+            destination_id: destinationId,
+          },
+        },
+      });
+      return {
+        id: payout.id,
+        amountCents: payout.amount,
+        currency: String(payout.currency || currency).toUpperCase(),
+        status: payout.status,
+        arrivalDate: payout.arrival_date ?? null,
+      };
+    },
+
+    async cancelPayout({ payoutId, stripeAccount }) {
+      const payout = await requestStripe("POST", `/payouts/${encodeURIComponent(payoutId)}/cancel`, {
+        stripeAccount,
+      });
+      return {
+        id: payout.id,
+        status: payout.status,
+      };
+    },
+
+    async retrievePayout({ payoutId, stripeAccount }) {
+      const payout = await requestStripe("GET", `/payouts/${encodeURIComponent(payoutId)}`, {
+        stripeAccount,
+      });
+      return {
+        id: payout.id,
+        amountCents: payout.amount,
+        currency: String(payout.currency || "usd").toUpperCase(),
+        status: payout.status,
+      };
+    },
+
+    verifyWebhookSignature(rawBody, signatureHeader, toleranceSeconds = 300) {
+      if (!webhookSecret) {
+        throw new StripeGatewayError("Webhook signing secret is not configured.", 503, "webhook_unconfigured");
+      }
+      if (typeof signatureHeader !== "string" || !signatureHeader) {
+        throw new StripeGatewayError("Missing Stripe-Signature header.", 400, "invalid_signature");
+      }
+
+      const items = Object.fromEntries(
+        signatureHeader.split(",").map((part) => {
+          const idx = part.indexOf("=");
+          return idx > 0 ? [part.slice(0, idx).trim(), part.slice(idx + 1).trim()] : ["", ""];
+        }),
+      );
+      const timestamp = Number.parseInt(items.t, 10);
+      const sigV1 = items.v1;
+      if (!Number.isFinite(timestamp) || !sigV1) {
+        throw new StripeGatewayError("Malformed Stripe-Signature header.", 400, "invalid_signature");
+      }
+
+      const ageSeconds = Math.abs(Math.floor(Date.now() / 1000) - timestamp);
+      if (ageSeconds > toleranceSeconds) {
+        throw new StripeGatewayError("Stripe webhook timestamp outside tolerance window.", 400, "stale_signature");
+      }
+
+      const signedPayload = `${timestamp}.${rawBody}`;
+      const expectedHex = crypto
+        .createHmac("sha256", webhookSecret)
+        .update(signedPayload, "utf8")
+        .digest("hex");
+
+      const expectedBuf = Buffer.from(expectedHex, "hex");
+      const receivedBuf = Buffer.from(sigV1, "hex");
+      if (expectedBuf.length !== receivedBuf.length || !crypto.timingSafeEqual(expectedBuf, receivedBuf)) {
+        throw new StripeGatewayError("Invalid Stripe webhook signature.", 400, "invalid_signature");
+      }
+
+      return JSON.parse(rawBody);
+    },
+  };
+}

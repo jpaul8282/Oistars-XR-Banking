@@ -1,0 +1,269 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny all paths unless explicitly matched
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCurrency(currency) {
+      return currency is string && currency in ['USD', 'EUR', 'GBP'];
+    }
+
+    // --- Validation Helpers (Anti-Update-Gap Blueprints) ---
+
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
+             (!('businessEntity' in data) || (data.businessEntity is string && data.businessEntity.size() <= 80)) &&
+             isValidCurrency(data.preferredCurrency) &&
+             data.spatialModeDefault is string && data.spatialModeDefault in ['FULL_SPACE', 'HOME_SPACE', 'OPENXR_HYBRID'] &&
+             data.spatialGridEnabled is bool &&
+             data.biometricGateEnabled is bool &&
+             data.payoutAlertsEnabled is bool &&
+             data.autoApproveSmallPayouts is bool &&
+             data.dailyPayoutLimitCents is int && data.dailyPayoutLimitCents >= 1000 && data.dailyPayoutLimitCents <= 10000000000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBankingBlock(data) {
+      return data.blockName is string && data.blockName.size() >= 1 && data.blockName.size() <= 60 &&
+             data.blockType is string && data.blockType in ['TREASURY', 'OPERATING', 'PAYOUT_RESERVE', 'YIELD', 'ESCROW'] &&
+             data.balanceCents is int && data.balanceCents >= 0 && data.balanceCents <= 100000000000 &&
+             data.allocatedLimitCents is int && data.allocatedLimitCents >= 0 && data.allocatedLimitCents <= 100000000000 &&
+             isValidCurrency(data.currency) &&
+             data.accentColorKey is string && data.accentColorKey in ['CYAN', 'GOLD', 'EMERALD', 'VIOLET', 'CORAL'] &&
+             data.spatialOrder is int && data.spatialOrder >= 0 && data.spatialOrder <= 1000 &&
+             data.spatialDepthDp is int && data.spatialDepthDp >= 0 && data.spatialDepthDp <= 400 &&
+             data.status is string && data.status in ['ACTIVE', 'LOCKED', 'ARCHIVED'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPayoutDestination(data) {
+      return data.label is string && data.label.size() >= 2 && data.label.size() <= 60 &&
+             data.institutionName is string && data.institutionName.size() >= 2 && data.institutionName.size() <= 60 &&
+             data.railType is string && data.railType in ['ACH', 'WIRE', 'SEPA', 'INSTANT_CARD', 'XR_LEDGER'] &&
+             data.accountLast4 is string && data.accountLast4.size() == 4 && data.accountLast4.matches('^[a-zA-Z0-9]{4}$') &&
+             (!('routingHint' in data) || (data.routingHint is string && data.routingHint.size() <= 32)) &&
+             isValidCurrency(data.currency) &&
+             data.primaryDefault is bool &&
+             data.verificationStatus is string && data.verificationStatus in ['VERIFIED', 'PENDING'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBankTransaction(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.txType is string && data.txType in ['PAYOUT', 'DEPOSIT', 'BLOCK_TRANSFER', 'BILLING_SETTLEMENT'] &&
+             data.amountCents is int && data.amountCents > 0 && data.amountCents <= 100000000000 &&
+             isValidCurrency(data.currency) &&
+             (!('sourceBlockId' in data) || (data.sourceBlockId is string && data.sourceBlockId.size() <= 128)) &&
+             (!('sourceBlockName' in data) || (data.sourceBlockName is string && data.sourceBlockName.size() <= 60)) &&
+             (!('destinationId' in data) || (data.destinationId is string && data.destinationId.size() <= 128)) &&
+             (!('destinationLabel' in data) || (data.destinationLabel is string && data.destinationLabel.size() <= 60)) &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 200)) &&
+             data.status is string && data.status in ['PENDING', 'COMPLETED', 'CANCELLED'] &&
+             data.referenceCode is string && data.referenceCode.size() >= 4 && data.referenceCode.size() <= 32 &&
+             (!('remotePayoutId' in data) || (data.remotePayoutId is string && data.remotePayoutId.size() <= 128)) &&
+             (!('idempotencyKey' in data) || (data.idempotencyKey is string && data.idempotencyKey.size() <= 128)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- Collection Rules ---
+
+    // User Profiles & Account Settings (Strict Owner-Only PII Protection)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'preferredCurrency', 'spatialModeDefault',
+                         'spatialGridEnabled', 'biometricGateEnabled', 'payoutAlertsEnabled',
+                         'autoApproveSmallPayouts', 'dailyPayoutLimitCents', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'email', 'businessEntity', 'preferredCurrency',
+                         'spatialModeDefault', 'spatialGridEnabled', 'biometricGateEnabled',
+                         'payoutAlertsEnabled', 'autoApproveSmallPayouts', 'dailyPayoutLimitCents',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action: Update Profile & Account Settings
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'displayName', 'email', 'businessEntity', 'preferredCurrency',
+                           'spatialModeDefault', 'spatialGridEnabled', 'biometricGateEnabled',
+                           'payoutAlertsEnabled', 'autoApproveSmallPayouts', 'dailyPayoutLimitCents',
+                           'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Subcollection: Banking Blocks
+      match /banking_blocks/{blockId} {
+        allow get: if isOwner(userId) && isValidId(blockId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(blockId) &&
+                         incoming().keys().hasAll([
+                           'blockName', 'blockType', 'balanceCents', 'allocatedLimitCents',
+                           'currency', 'accentColorKey', 'spatialOrder', 'spatialDepthDp',
+                           'status', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'blockName', 'blockType', 'balanceCents', 'allocatedLimitCents',
+                           'currency', 'accentColorKey', 'spatialOrder', 'spatialDepthDp',
+                           'status', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidBankingBlock(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(blockId) &&
+                         isValidBankingBlock(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           // Action: Edit Block Configuration / Spatial Layout
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'blockName', 'blockType', 'allocatedLimitCents', 'currency',
+                             'accentColorKey', 'spatialOrder', 'spatialDepthDp', 'status', 'updatedAt'
+                           ]) ||
+                           // Action: Adjust Block Balance (Deposit / Payout / Transfer)
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'balanceCents', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(blockId);
+      }
+
+      // Subcollection: Payout Destinations
+      match /payout_destinations/{destinationId} {
+        allow get: if isOwner(userId) && isValidId(destinationId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(destinationId) &&
+                         incoming().keys().hasAll([
+                           'label', 'institutionName', 'railType', 'accountLast4',
+                           'currency', 'primaryDefault', 'verificationStatus',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'label', 'institutionName', 'railType', 'accountLast4',
+                           'routingHint', 'currency', 'primaryDefault', 'verificationStatus',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPayoutDestination(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(destinationId) &&
+                         isValidPayoutDestination(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           // Action: Edit Payout Destination Details
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'label', 'institutionName', 'railType', 'accountLast4',
+                             'routingHint', 'currency', 'primaryDefault', 'verificationStatus',
+                             'updatedAt'
+                           ]) ||
+                           // Action: Toggle Primary Default Destination
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'primaryDefault', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(destinationId);
+      }
+
+      // Subcollection: Transaction History
+      match /transactions/{transactionId} {
+        allow get: if isOwner(userId) && isValidId(transactionId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(transactionId) &&
+                         incoming().keys().hasAll([
+                           'title', 'txType', 'amountCents', 'currency',
+                           'category', 'status', 'referenceCode', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'title', 'txType', 'amountCents', 'currency',
+                           'sourceBlockId', 'sourceBlockName', 'destinationId', 'destinationLabel',
+                           'category', 'note', 'status', 'referenceCode',
+                           'remotePayoutId', 'idempotencyKey', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidBankTransaction(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(transactionId) &&
+                         isValidBankTransaction(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().amountCents == existing().amountCents &&
+                         incoming().txType == existing().txType &&
+                         incoming().referenceCode == existing().referenceCode &&
+                         (
+                           // Action: Resolve Pending Transaction (Settle or Cancel)
+                           (existing().status == 'PENDING' &&
+                            incoming().status in ['COMPLETED', 'CANCELLED'] &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'updatedAt'])) ||
+                           // Action: Update Memo Note on Active/Completed Record
+                           incoming().diff(existing()).affectedKeys().hasOnly(['note', 'updatedAt'])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(transactionId);
+      }
+
+      // Subcollection: Server-Written Financial Audit Logs (Owner Read-Only)
+      match /audit_logs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId);
+        allow write: if false;
+      }
+
+      // Subcollection: Server-Only Billing & Connected Account Metadata
+      match /private_billing/{docId} {
+        allow read, write: if false;
+      }
+    }
+  }
+}

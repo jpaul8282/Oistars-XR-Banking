@@ -1,0 +1,169 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account profile, currency preferences, payout limits, and XR spatial workspace settings.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the profile owner." },
+        "displayName": { "type": "string", "description": "User display name." },
+        "email": { "type": "string", "description": "User email address (owner-only PII)." },
+        "businessEntity": { "type": "string", "description": "Organization or billing entity name." },
+        "preferredCurrency": { "type": "string", "enum": ["USD", "EUR", "GBP"] },
+        "spatialModeDefault": { "type": "string", "enum": ["FULL_SPACE", "HOME_SPACE", "OPENXR_HYBRID"] },
+        "spatialGridEnabled": { "type": "boolean" },
+        "biometricGateEnabled": { "type": "boolean" },
+        "payoutAlertsEnabled": { "type": "boolean" },
+        "autoApproveSmallPayouts": { "type": "boolean" },
+        "dailyPayoutLimitCents": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "preferredCurrency",
+        "spatialModeDefault",
+        "spatialGridEnabled",
+        "biometricGateEnabled",
+        "payoutAlertsEnabled",
+        "autoApproveSmallPayouts",
+        "dailyPayoutLimitCents",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BankingBlock": {
+      "title": "BankingBlock",
+      "description": "Modular XR spatial banking block representing a financial vault, treasury pool, or payout reserve.",
+      "type": "object",
+      "properties": {
+        "blockName": { "type": "string" },
+        "blockType": { "type": "string", "enum": ["TREASURY", "OPERATING", "PAYOUT_RESERVE", "YIELD", "ESCROW"] },
+        "balanceCents": { "type": "integer" },
+        "allocatedLimitCents": { "type": "integer" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP"] },
+        "accentColorKey": { "type": "string", "enum": ["CYAN", "GOLD", "EMERALD", "VIOLET", "CORAL"] },
+        "spatialOrder": { "type": "integer" },
+        "spatialDepthDp": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ACTIVE", "LOCKED", "ARCHIVED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "blockName",
+        "blockType",
+        "balanceCents",
+        "allocatedLimitCents",
+        "currency",
+        "accentColorKey",
+        "spatialOrder",
+        "spatialDepthDp",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PayoutDestination": {
+      "title": "PayoutDestination",
+      "description": "Verified external bank account, wire rail, or settlement endpoint for user payouts.",
+      "type": "object",
+      "properties": {
+        "label": { "type": "string" },
+        "institutionName": { "type": "string" },
+        "railType": { "type": "string", "enum": ["ACH", "WIRE", "SEPA", "INSTANT_CARD", "XR_LEDGER"] },
+        "accountLast4": { "type": "string" },
+        "routingHint": { "type": "string" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP"] },
+        "primaryDefault": { "type": "boolean" },
+        "verificationStatus": { "type": "string", "enum": ["VERIFIED", "PENDING"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "label",
+        "institutionName",
+        "railType",
+        "accountLast4",
+        "currency",
+        "primaryDefault",
+        "verificationStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BankTransaction": {
+      "title": "BankTransaction",
+      "description": "Financial transaction record tracking deposits, payouts, billing settlements, and inter-block transfers.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "txType": { "type": "string", "enum": ["PAYOUT", "DEPOSIT", "BLOCK_TRANSFER", "BILLING_SETTLEMENT"] },
+        "amountCents": { "type": "integer" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP"] },
+        "sourceBlockId": { "type": "string" },
+        "sourceBlockName": { "type": "string" },
+        "destinationId": { "type": "string" },
+        "destinationLabel": { "type": "string" },
+        "category": { "type": "string" },
+        "note": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "CANCELLED"] },
+        "referenceCode": { "type": "string" },
+        "remotePayoutId": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "txType",
+        "amountCents",
+        "currency",
+        "category",
+        "status",
+        "referenceCode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BillingAuditLog": {
+      "title": "BillingAuditLog",
+      "description": "Server-generated financial audit trail entry written exclusively by the authenticated billing backend.",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string" },
+        "status": { "type": "string" },
+        "amountCents": { "type": "integer" },
+        "currency": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private owner-only user profile and XR account settings."
+    },
+    "/users/{userId}/banking_blocks/{blockId}": {
+      "schema": { "$ref": "#/entities/BankingBlock" },
+      "description": "User-scoped spatial banking blocks."
+    },
+    "/users/{userId}/payout_destinations/{destinationId}": {
+      "schema": { "$ref": "#/entities/PayoutDestination" },
+      "description": "User-scoped payout destinations."
+    },
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/BankTransaction" },
+      "description": "User-scoped financial transaction history."
+    },
+    "/users/{userId}/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/BillingAuditLog" },
+      "description": "Read-only owner financial audit trail written solely by the backend."
+    },
+    "/users/{userId}/private_billing/{docId}": {
+      "description": "Server-only Stripe billing and connected account metadata (no client access)."
+    }
+  }
+}

@@ -1,0 +1,436 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.auth.BiometricAuthManager
+import com.example.data.model.CurrencyCode
+import com.example.data.model.SpatialModePreference
+import com.example.data.model.UserProfile
+import com.example.data.model.formatCents
+import com.google.firebase.auth.FirebaseUser
+import kotlin.math.roundToLong
+
+@Composable
+fun ProfileSettingsScreen(
+  firebaseUser: FirebaseUser?,
+  profile: UserProfile?,
+  isSpatialUiEnabled: Boolean,
+  isContent3dEnabled: Boolean,
+  isBackendConfigured: Boolean = false,
+  isCertificatePinningActive: Boolean = false,
+  onSyncRemoteBalance: () -> Unit = {},
+  onSaveProfile: (
+    displayName: String,
+    email: String?,
+    businessEntity: String?,
+    currency: CurrencyCode,
+    spatialMode: SpatialModePreference,
+    spatialGrid: Boolean,
+    biometricGate: Boolean,
+    payoutAlerts: Boolean,
+    autoApprove: Boolean,
+    dailyLimitCents: Long,
+  ) -> Unit,
+  onSignOut: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val context = LocalContext.current
+  val biometricCapability = remember(context) { BiometricAuthManager.checkCapability(context) }
+  var displayName by remember(profile, firebaseUser) {
+    mutableStateOf(profile?.displayName ?: firebaseUser?.displayName ?: "Oistars Member")
+  }
+  var businessEntity by remember(profile) {
+    mutableStateOf(profile?.businessEntity ?: "Oistars Workspace")
+  }
+  var currency by remember(profile) {
+    mutableStateOf(profile?.currencyEnum ?: CurrencyCode.USD)
+  }
+  var spatialMode by remember(profile) {
+    mutableStateOf(profile?.spatialModeEnum ?: SpatialModePreference.FULL_SPACE)
+  }
+  var spatialGrid by remember(profile) {
+    mutableStateOf(profile?.spatialGridEnabled ?: true)
+  }
+  var biometricGate by remember(profile) {
+    mutableStateOf(profile?.biometricGateEnabled ?: true)
+  }
+  var payoutAlerts by remember(profile) {
+    mutableStateOf(profile?.payoutAlertsEnabled ?: true)
+  }
+  var autoApprove by remember(profile) {
+    mutableStateOf(profile?.autoApproveSmallPayouts ?: false)
+  }
+  var dailyLimitDollars by remember(profile) {
+    mutableFloatStateOf(((profile?.dailyPayoutLimitCents ?: 2_500_000L) / 100f).coerceIn(100f, 100000f))
+  }
+
+  LazyColumn(
+    modifier = modifier.fillMaxSize(),
+    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+    verticalArrangement = Arrangement.spacedBy(16.dp),
+  ) {
+    // Identity Header Card
+    item {
+      Surface(
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          modifier = Modifier.padding(20.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+          val photoUrl = firebaseUser?.photoUrl?.toString()
+          if (!photoUrl.isNullOrBlank()) {
+            AsyncImage(
+              model = photoUrl,
+              contentDescription = "User profile avatar",
+              placeholder = painterResource(R.drawable.img_avatar_default_1796979181506),
+              error = painterResource(R.drawable.img_avatar_default_1796979181506),
+              contentScale = ContentScale.Crop,
+              modifier = Modifier.size(64.dp).clip(CircleShape),
+            )
+          } else {
+            Image(
+              painter = painterResource(R.drawable.img_avatar_default_1796979181506),
+              contentDescription = "Default user avatar",
+              contentScale = ContentScale.Crop,
+              modifier = Modifier.size(64.dp).clip(CircleShape),
+            )
+          }
+
+          Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Text(
+              text = displayName.ifBlank { "Oistars Member" },
+              style = MaterialTheme.typography.headlineSmall,
+            )
+            Text(
+              text = firebaseUser?.email ?: profile?.email ?: "Verified Google Identity",
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Shield,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.size(15.dp),
+              )
+              Text(
+                text = "Credential Manager Authenticated",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.tertiary,
+              )
+            }
+          }
+        }
+      }
+    }
+
+    // Account & Billing Profile Form
+    item {
+      Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(
+          modifier = Modifier.padding(18.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Text("Account & Treasury Identity", style = MaterialTheme.typography.titleLarge)
+
+          OutlinedTextField(
+            value = displayName,
+            onValueChange = { displayName = it.take(60) },
+            label = { Text("Display Name") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("profile_name_input"),
+          )
+
+          OutlinedTextField(
+            value = businessEntity,
+            onValueChange = { businessEntity = it.take(80) },
+            label = { Text("Billing Entity / Organization") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("profile_entity_input"),
+          )
+
+          Text("Reporting Currency", style = MaterialTheme.typography.labelLarge)
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CurrencyCode.entries.forEach { code ->
+              FilterChip(
+                selected = currency == code,
+                onClick = { currency = code },
+                label = { Text(code.name) },
+              )
+            }
+          }
+
+          val limitCents = (dailyLimitDollars.roundToLong() * 100L).coerceIn(1000L, 10_000_000_00L)
+          Text(
+            text = "Daily Payout Authorization Limit: ${formatCents(limitCents, currency)}",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+          )
+          Slider(
+            value = dailyLimitDollars,
+            onValueChange = { dailyLimitDollars = it },
+            valueRange = 100f..100000f,
+          )
+        }
+      }
+    }
+
+    // OpenXR & Spatial Environment Settings
+    item {
+      Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(
+          modifier = Modifier.padding(18.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(Icons.Rounded.ViewInAr, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Text("OpenXR & Spatial Workspace", style = MaterialTheme.typography.titleLarge)
+          }
+
+          Text(
+            text = "Runtime Status: Spatial UI=${if (isSpatialUiEnabled) "Active" else "2D Adaptive"} • 3D Content=${if (isContent3dEnabled) "Ready" else "Simulated"}",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            SpatialModePreference.entries.forEach { mode ->
+              FilterChip(
+                selected = spatialMode == mode,
+                onClick = { spatialMode = mode },
+                leadingIcon = if (spatialMode == mode) {
+                  { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                } else {
+                  null
+                },
+                label = { Text(mode.label) },
+              )
+            }
+          }
+
+          SettingToggleRow(
+            title = "Spatial Floor Grid",
+            subtitle = "Render OpenXR depth reference grid under banking blocks",
+            checked = spatialGrid,
+            onCheckedChange = { spatialGrid = it },
+          )
+          SettingToggleRow(
+            title = "Biometric Payout Gate",
+            subtitle = "Require device verification before settling large payouts",
+            checked = biometricGate,
+            onCheckedChange = { biometricGate = it },
+          )
+          SettingToggleRow(
+            title = "Real-Time Settlement Alerts",
+            subtitle = "Notify when payouts clear or blocks cross thresholds",
+            checked = payoutAlerts,
+            onCheckedChange = { payoutAlerts = it },
+          )
+          SettingToggleRow(
+            title = "Auto-Approve Micro Payouts",
+            subtitle = "Instant settlement for verified rails under $500",
+            checked = autoApprove,
+            onCheckedChange = { autoApprove = it },
+          )
+        }
+      }
+    }
+
+    // Security & Billing Gateway Status
+    item {
+      Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth().testTag("security_gateway_card"),
+      ) {
+        Column(
+          modifier = Modifier.padding(18.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(Icons.Rounded.Fingerprint, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
+            Text("Biometric & Vault Hardening", style = MaterialTheme.typography.titleLarge)
+          }
+          Text(
+            text = "Biometric Sensor: ${biometricCapability.label}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (biometricCapability.isAvailable) {
+              MaterialTheme.colorScheme.tertiary
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant
+            },
+          )
+          Text(
+            text = "Local Storage: Android Keystore AES-256-GCM • Cloud Backup Disabled",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = if (isBackendConfigured) {
+              "Billing Backend: Authenticated HTTPS (${if (isCertificatePinningActive) "Certificate Pinning Active" else "System TLS"})"
+            } else {
+              "Billing Backend: Local Firestore Ledger Mode"
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          if (isBackendConfigured) {
+            OutlinedButton(
+              onClick = onSyncRemoteBalance,
+              modifier = Modifier.fillMaxWidth().testTag("sync_remote_balance_button"),
+            ) {
+              Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(8.dp))
+              Text("Sync Gateway Balance")
+            }
+          }
+        }
+      }
+    }
+
+    // Save & Sign Out Actions
+    item {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Button(
+          onClick = {
+            val limitCents = (dailyLimitDollars.roundToLong() * 100L).coerceIn(1000L, 10_000_000_00L)
+            onSaveProfile(
+              displayName.trim().ifBlank { "Oistars Member" },
+              firebaseUser?.email ?: profile?.email,
+              businessEntity.trim().takeIf { it.isNotEmpty() },
+              currency,
+              spatialMode,
+              spatialGrid,
+              biometricGate,
+              payoutAlerts,
+              autoApprove,
+              limitCents,
+            )
+          },
+          modifier = Modifier.fillMaxWidth().height(54.dp).testTag("save_profile_button"),
+        ) {
+          Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.width(8.dp))
+          Text("Save Account Settings")
+        }
+
+        OutlinedButton(
+          onClick = onSignOut,
+          colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+          modifier = Modifier.fillMaxWidth().height(52.dp).testTag("sign_out_button"),
+        ) {
+          Icon(
+            Icons.AutoMirrored.Rounded.Logout,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(stringResource(R.string.sign_out))
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SettingToggleRow(
+  title: String,
+  subtitle: String,
+  checked: Boolean,
+  onCheckedChange: (Boolean) -> Unit,
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.SpaceBetween,
+  ) {
+    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+      Text(title, style = MaterialTheme.typography.titleSmall)
+      Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Switch(checked = checked, onCheckedChange = onCheckedChange)
+  }
+}

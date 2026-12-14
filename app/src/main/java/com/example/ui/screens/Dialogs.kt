@@ -1,0 +1,775 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.example.data.model.AccentColorKey
+import com.example.data.model.BankTransaction
+import com.example.data.model.BankingBlock
+import com.example.data.model.BlockStatus
+import com.example.data.model.BlockType
+import com.example.data.model.CurrencyCode
+import com.example.data.model.PayoutDestination
+import com.example.data.model.PayoutRailType
+import com.example.data.model.SensitiveInputValidator
+import com.example.data.model.TransactionStatus
+import com.example.data.model.TransactionType
+import com.example.data.model.formatCents
+import kotlin.math.roundToLong
+
+@Composable
+fun BlockEditorDialog(
+  existingBlock: BankingBlock?,
+  nextOrderIndex: Long,
+  defaultCurrency: CurrencyCode,
+  onDismiss: () -> Unit,
+  onConfirmCreate: (
+    name: String,
+    type: BlockType,
+    balanceCents: Long,
+    limitCents: Long,
+    currency: CurrencyCode,
+    accent: AccentColorKey,
+    depthDp: Long,
+  ) -> Unit,
+  onConfirmEdit: (
+    blockId: String,
+    name: String,
+    type: BlockType,
+    limitCents: Long,
+    currency: CurrencyCode,
+    accent: AccentColorKey,
+    depthDp: Long,
+    status: BlockStatus,
+  ) -> Unit,
+) {
+  var name by remember(existingBlock) { mutableStateOf(existingBlock?.blockName ?: "") }
+  var selectedType by remember(existingBlock) {
+    mutableStateOf(existingBlock?.blockTypeEnum ?: BlockType.OPERATING)
+  }
+  var balanceInput by remember(existingBlock) {
+    mutableStateOf(
+      if (existingBlock != null) (existingBlock.balanceCents / 100.0).toString() else "5000.00",
+    )
+  }
+  var limitInput by remember(existingBlock) {
+    mutableStateOf(
+      if (existingBlock != null) (existingBlock.allocatedLimitCents / 100.0).toString() else "25000.00",
+    )
+  }
+  var currency by remember(existingBlock) {
+    mutableStateOf(existingBlock?.currencyEnum ?: defaultCurrency)
+  }
+  var accent by remember(existingBlock) {
+    mutableStateOf(existingBlock?.accentEnum ?: AccentColorKey.CYAN)
+  }
+  var depthSlider by remember(existingBlock) {
+    mutableFloatStateOf((existingBlock?.spatialDepthDp ?: (40L + nextOrderIndex * 35L)).toFloat().coerceIn(0f, 300f))
+  }
+  var status by remember(existingBlock) {
+    mutableStateOf(existingBlock?.statusEnum ?: BlockStatus.ACTIVE)
+  }
+  var validationError by remember { mutableStateOf<String?>(null) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = {
+      Text(
+        text = if (existingBlock == null) "Create XR Banking Block" else "Edit Banking Block",
+        style = MaterialTheme.typography.headlineSmall,
+      )
+    },
+    text = {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        OutlinedTextField(
+          value = name,
+          onValueChange = { name = it.take(60); validationError = null },
+          label = { Text("Block Name") },
+          placeholder = { Text("e.g., Operating Treasury") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("block_name_input"),
+        )
+
+        Text("Block Role", style = MaterialTheme.typography.labelLarge)
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          BlockType.entries.forEach { type ->
+            FilterChip(
+              selected = selectedType == type,
+              onClick = { selectedType = type },
+              label = { Text(type.label) },
+            )
+          }
+        }
+
+        if (existingBlock == null) {
+          OutlinedTextField(
+            value = balanceInput,
+            onValueChange = { balanceInput = it; validationError = null },
+            label = { Text("Initial Funding (${currency.symbol})") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("block_balance_input"),
+          )
+        }
+
+        OutlinedTextField(
+          value = limitInput,
+          onValueChange = { limitInput = it; validationError = null },
+          label = { Text("Allocated Capacity (${currency.symbol})") },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("block_limit_input"),
+        )
+
+        Text("Currency", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          CurrencyCode.entries.forEach { code ->
+            FilterChip(
+              selected = currency == code,
+              onClick = { currency = code },
+              label = { Text(code.name) },
+            )
+          }
+        }
+
+        Text("Spatial Block Accent", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+          AccentColorKey.entries.forEach { key ->
+            val selected = accent == key
+            Surface(
+              shape = CircleShape,
+              border = if (selected) BorderStroke(2.5.dp, MaterialTheme.colorScheme.onSurface) else null,
+              modifier = Modifier
+                .size(48.dp)
+                .clickable { accent = key },
+            ) {
+              Box(
+                modifier = Modifier
+                  .padding(6.dp)
+                  .clip(CircleShape)
+                  .background(key.color),
+              )
+            }
+          }
+        }
+
+        Text(
+          text = "OpenXR Z-Depth Offset: ${depthSlider.roundToLong()} dp",
+          style = MaterialTheme.typography.labelLarge,
+        )
+        Slider(
+          value = depthSlider,
+          onValueChange = { depthSlider = it },
+          valueRange = 0f..300f,
+        )
+
+        if (existingBlock != null) {
+          Text("Block State", style = MaterialTheme.typography.labelLarge)
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            BlockStatus.entries.forEach { s ->
+              FilterChip(
+                selected = status == s,
+                onClick = { status = s },
+                label = { Text(s.label) },
+              )
+            }
+          }
+        }
+
+        if (validationError != null) {
+          Text(
+            text = validationError.orEmpty(),
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodyMedium,
+          )
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          val cleanName = name.trim()
+          val balDollars = balanceInput.toDoubleOrNull()
+          val limDollars = limitInput.toDoubleOrNull()
+          if (cleanName.isEmpty()) {
+            validationError = "Please enter a block name."
+            return@Button
+          }
+          if (existingBlock == null && (balDollars == null || balDollars < 0.0)) {
+            validationError = "Enter a valid non-negative initial balance."
+            return@Button
+          }
+          if (limDollars == null || limDollars < 0.0) {
+            validationError = "Enter a valid capacity limit."
+            return@Button
+          }
+          val balCents = ((balDollars ?: 0.0) * 100.0).roundToLong().coerceAtLeast(0L)
+          val limCents = (limDollars * 100.0).roundToLong().coerceAtLeast(balCents)
+          if (existingBlock == null) {
+            onConfirmCreate(
+              cleanName,
+              selectedType,
+              balCents,
+              limCents,
+              currency,
+              accent,
+              depthSlider.roundToLong(),
+            )
+          } else {
+            onConfirmEdit(
+              existingBlock.id,
+              cleanName,
+              selectedType,
+              limCents,
+              currency,
+              accent,
+              depthSlider.roundToLong(),
+              status,
+            )
+          }
+          onDismiss()
+        },
+        modifier = Modifier.testTag("confirm_block_button"),
+      ) {
+        Text(if (existingBlock == null) "Create Block" else "Save Changes")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("Cancel") }
+    },
+  )
+}
+
+@Composable
+fun PayoutDestinationDialog(
+  existing: PayoutDestination?,
+  defaultCurrency: CurrencyCode,
+  onDismiss: () -> Unit,
+  onConfirmCreate: (
+    label: String,
+    institution: String,
+    rail: PayoutRailType,
+    last4: String,
+    routingHint: String?,
+    currency: CurrencyCode,
+    primaryDefault: Boolean,
+  ) -> Unit,
+  onConfirmUpdate: (
+    id: String,
+    label: String,
+    institution: String,
+    rail: PayoutRailType,
+    last4: String,
+    routingHint: String?,
+    currency: CurrencyCode,
+  ) -> Unit,
+) {
+  var label by remember(existing) { mutableStateOf(existing?.label ?: "") }
+  var institution by remember(existing) { mutableStateOf(existing?.institutionName ?: "") }
+  var rail by remember(existing) { mutableStateOf(existing?.railEnum ?: PayoutRailType.ACH) }
+  var last4 by remember(existing) { mutableStateOf(existing?.accountLast4 ?: "") }
+  var routingHint by remember(existing) { mutableStateOf(existing?.routingHint ?: "") }
+  var currency by remember(existing) { mutableStateOf(existing?.currencyEnum ?: defaultCurrency) }
+  var primaryDefault by remember(existing) { mutableStateOf(existing?.primaryDefault ?: false) }
+  var errorText by remember { mutableStateOf<String?>(null) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = {
+      Text(
+        text = if (existing == null) "Add Payout Destination" else "Edit Payout Destination",
+        style = MaterialTheme.typography.headlineSmall,
+      )
+    },
+    text = {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        OutlinedTextField(
+          value = label,
+          onValueChange = { label = it.take(60); errorText = null },
+          label = { Text("Destination Label") },
+          placeholder = { Text("e.g., Chase Operating Checking") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("destination_label_input"),
+        )
+        OutlinedTextField(
+          value = institution,
+          onValueChange = { institution = it.take(60); errorText = null },
+          label = { Text("Bank or Settlement Institution") },
+          placeholder = { Text("e.g., JPMorgan Chase") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("destination_institution_input"),
+        )
+
+        Text("Settlement Rail", style = MaterialTheme.typography.labelLarge)
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          PayoutRailType.entries.forEach { item ->
+            FilterChip(
+              selected = rail == item,
+              onClick = { rail = item },
+              label = { Text(item.label) },
+            )
+          }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          OutlinedTextField(
+            value = last4,
+            onValueChange = {
+              last4 = it.filter { ch -> ch.isLetterOrDigit() }.take(4)
+              errorText = null
+            },
+            label = { Text("Last 4") },
+            placeholder = { Text("4829") },
+            singleLine = true,
+            modifier = Modifier.weight(1f).testTag("destination_last4_input"),
+          )
+          OutlinedTextField(
+            value = routingHint,
+            onValueChange = { routingHint = it.take(32) },
+            label = { Text("Routing Hint") },
+            placeholder = { Text("•••• 0210") },
+            singleLine = true,
+            modifier = Modifier.weight(1.4f),
+          )
+        }
+
+        Text("Currency", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          CurrencyCode.entries.forEach { code ->
+            FilterChip(
+              selected = currency == code,
+              onClick = { currency = code },
+              label = { Text(code.name) },
+            )
+          }
+        }
+
+        if (existing == null) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().clickable { primaryDefault = !primaryDefault },
+          ) {
+            Checkbox(
+              checked = primaryDefault,
+              onCheckedChange = { primaryDefault = it },
+            )
+            Text("Set as primary default payout rail", style = MaterialTheme.typography.bodyMedium)
+          }
+        }
+
+        if (errorText != null) {
+          Text(
+            text = errorText.orEmpty(),
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodyMedium,
+          )
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          if (label.trim().length < 2) {
+            errorText = "Label must be at least 2 characters."
+            return@Button
+          }
+          if (institution.trim().length < 2) {
+            errorText = "Institution name must be at least 2 characters."
+            return@Button
+          }
+          if (last4.trim().length != 4) {
+            errorText = "Account last 4 must be exactly 4 characters."
+            return@Button
+          }
+          if (SensitiveInputValidator.containsDisallowedSensitiveData(label) ||
+            SensitiveInputValidator.containsDisallowedSensitiveData(institution) ||
+            SensitiveInputValidator.containsDisallowedSensitiveData(routingHint)
+          ) {
+            errorText = "Enter only last 4 digits and a masked hint—never full card, IBAN, or secret keys."
+            return@Button
+          }
+          if (existing == null) {
+            onConfirmCreate(
+              label.trim(),
+              institution.trim(),
+              rail,
+              last4.trim(),
+              routingHint.trim().takeIf { it.isNotEmpty() },
+              currency,
+              primaryDefault,
+            )
+          } else {
+            onConfirmUpdate(
+              existing.id,
+              label.trim(),
+              institution.trim(),
+              rail,
+              last4.trim(),
+              routingHint.trim().takeIf { it.isNotEmpty() },
+              currency,
+            )
+          }
+          onDismiss()
+        },
+        modifier = Modifier.testTag("confirm_destination_button"),
+      ) {
+        Text(if (existing == null) "Save Destination" else "Update")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("Cancel") }
+    },
+  )
+}
+
+@Composable
+fun ExecuteTransactionDialog(
+  initialType: TransactionType,
+  blocks: List<BankingBlock>,
+  destinations: List<PayoutDestination>,
+  defaultCurrency: CurrencyCode,
+  onDismiss: () -> Unit,
+  onExecute: (
+    title: String,
+    txType: TransactionType,
+    amountCents: Long,
+    currency: CurrencyCode,
+    sourceBlock: BankingBlock?,
+    targetBlock: BankingBlock?,
+    destination: PayoutDestination?,
+    category: String,
+    note: String?,
+    status: TransactionStatus,
+  ) -> Unit,
+) {
+  var txType by remember { mutableStateOf(initialType) }
+  var title by remember { mutableStateOf("") }
+  var amountText by remember { mutableStateOf("") }
+  var category by remember { mutableStateOf(initialType.label) }
+  var note by remember { mutableStateOf("") }
+  var selectedSource by remember { mutableStateOf(blocks.firstOrNull()) }
+  var selectedTarget by remember { mutableStateOf(blocks.getOrNull(1)) }
+  var selectedDestination by remember {
+    mutableStateOf(destinations.firstOrNull { it.primaryDefault } ?: destinations.firstOrNull())
+  }
+  var scheduleAsPending by remember { mutableStateOf(false) }
+  var errorMessage by remember { mutableStateOf<String?>(null) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("New Financial Movement", style = MaterialTheme.typography.headlineSmall) },
+    text = {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          TransactionType.entries.forEach { t ->
+            FilterChip(
+              selected = txType == t,
+              onClick = {
+                txType = t
+                category = t.label
+                errorMessage = null
+              },
+              label = { Text(t.label) },
+            )
+          }
+        }
+
+        OutlinedTextField(
+          value = title,
+          onValueChange = { title = it.take(80); errorMessage = null },
+          label = { Text("Title / Description") },
+          placeholder = { Text("e.g., Vendor Settlement Batch") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("tx_title_input"),
+        )
+
+        OutlinedTextField(
+          value = amountText,
+          onValueChange = { amountText = it; errorMessage = null },
+          label = { Text("Amount (${(selectedSource?.currencyEnum ?: defaultCurrency).symbol})") },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("tx_amount_input"),
+        )
+
+        if (blocks.isNotEmpty()) {
+          Text(
+            text = if (txType == TransactionType.DEPOSIT) "Target Banking Block" else "Source Banking Block",
+            style = MaterialTheme.typography.labelLarge,
+          )
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            blocks.forEach { block ->
+              FilterChip(
+                selected = selectedSource?.id == block.id,
+                onClick = { selectedSource = block },
+                label = {
+                  Text("${block.blockName} (${formatCents(block.balanceCents, block.currencyEnum)})")
+                },
+              )
+            }
+          }
+        }
+
+        if (txType == TransactionType.BLOCK_TRANSFER && blocks.size >= 2) {
+          Text("Destination Banking Block", style = MaterialTheme.typography.labelLarge)
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            blocks.filter { it.id != selectedSource?.id }.forEach { block ->
+              FilterChip(
+                selected = selectedTarget?.id == block.id,
+                onClick = { selectedTarget = block },
+                label = { Text(block.blockName) },
+              )
+            }
+          }
+        }
+
+        if ((txType == TransactionType.PAYOUT || txType == TransactionType.BILLING_SETTLEMENT) &&
+          destinations.isNotEmpty()
+        ) {
+          Text("Payout Destination Rail", style = MaterialTheme.typography.labelLarge)
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            destinations.forEach { dest ->
+              FilterChip(
+                selected = selectedDestination?.id == dest.id,
+                onClick = { selectedDestination = dest },
+                label = { Text("${dest.label} ••${dest.accountLast4}") },
+              )
+            }
+          }
+        }
+
+        OutlinedTextField(
+          value = category,
+          onValueChange = { category = it.take(40) },
+          label = { Text("Category") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+
+        OutlinedTextField(
+          value = note,
+          onValueChange = { note = it.take(200) },
+          label = { Text("Memo Note (Optional)") },
+          maxLines = 2,
+          modifier = Modifier.fillMaxWidth(),
+        )
+
+        if (txType == TransactionType.PAYOUT || txType == TransactionType.BILLING_SETTLEMENT) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().clickable { scheduleAsPending = !scheduleAsPending },
+          ) {
+            Checkbox(
+              checked = scheduleAsPending,
+              onCheckedChange = { scheduleAsPending = it },
+            )
+            Text("Stage as Pending Authorization", style = MaterialTheme.typography.bodyMedium)
+          }
+        }
+
+        if (errorMessage != null) {
+          Text(
+            text = errorMessage.orEmpty(),
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodyMedium,
+          )
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          val cleanTitle = title.trim()
+          val amountDouble = amountText.toDoubleOrNull()
+          if (cleanTitle.isEmpty()) {
+            errorMessage = "Enter a transaction description."
+            return@Button
+          }
+          if (amountDouble == null || amountDouble <= 0.0) {
+            errorMessage = "Enter an amount greater than 0."
+            return@Button
+          }
+          val cents = (amountDouble * 100.0).roundToLong()
+          if (txType == TransactionType.BLOCK_TRANSFER && (selectedSource == null || selectedTarget == null || selectedSource?.id == selectedTarget?.id)) {
+            errorMessage = "Select two distinct banking blocks to transfer between."
+            return@Button
+          }
+          if ((txType == TransactionType.PAYOUT || txType == TransactionType.BILLING_SETTLEMENT) &&
+            selectedSource != null && selectedSource!!.balanceCents < cents
+          ) {
+            errorMessage = "Insufficient balance in ${selectedSource!!.blockName}."
+            return@Button
+          }
+          onExecute(
+            cleanTitle,
+            txType,
+            cents,
+            selectedSource?.currencyEnum ?: defaultCurrency,
+            selectedSource,
+            if (txType == TransactionType.BLOCK_TRANSFER) selectedTarget else null,
+            if (txType == TransactionType.PAYOUT || txType == TransactionType.BILLING_SETTLEMENT) selectedDestination else null,
+            category.trim().ifBlank { txType.label },
+            note.trim().takeIf { it.isNotEmpty() },
+            if (scheduleAsPending) TransactionStatus.PENDING else TransactionStatus.COMPLETED,
+          )
+          onDismiss()
+        },
+        modifier = Modifier.testTag("confirm_tx_button"),
+      ) {
+        Text("Confirm")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("Cancel") }
+    },
+  )
+}
+
+@Composable
+fun TransactionDetailDialog(
+  tx: BankTransaction,
+  onDismiss: () -> Unit,
+  onSettle: () -> Unit,
+  onCancelPending: () -> Unit,
+  onSaveNote: (String) -> Unit,
+  onDelete: () -> Unit,
+  onReconcile: (() -> Unit)? = null,
+) {
+  var noteText by remember(tx) { mutableStateOf(tx.note.orEmpty()) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(tx.title, style = MaterialTheme.typography.headlineSmall) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+          text = formatCents(tx.amountCents, tx.currencyEnum),
+          style = MaterialTheme.typography.displayLarge,
+          color = MaterialTheme.colorScheme.primary,
+        )
+        Text(
+          text = "Ref ${tx.referenceCode} • ${tx.txTypeEnum.label} • ${tx.statusEnum.label}",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        tx.sourceBlockName?.let {
+          Text("Source Block: $it", style = MaterialTheme.typography.bodyMedium)
+        }
+        tx.destinationLabel?.let {
+          Text("Destination: $it", style = MaterialTheme.typography.bodyMedium)
+        }
+        Text("Category: ${tx.category}", style = MaterialTheme.typography.bodyMedium)
+
+        Spacer(modifier = Modifier.height(4.dp))
+        OutlinedTextField(
+          value = noteText,
+          onValueChange = { noteText = it.take(200) },
+          label = { Text("Audit Memo Note") },
+          maxLines = 3,
+          modifier = Modifier.fillMaxWidth(),
+        )
+
+        if (tx.statusEnum == TransactionStatus.PENDING) {
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { onSettle(); onDismiss() }, modifier = Modifier.weight(1f)) {
+              Text("Settle Now")
+            }
+            TextButton(onClick = { onCancelPending(); onDismiss() }, modifier = Modifier.weight(1f)) {
+              Text("Cancel Payout", color = MaterialTheme.colorScheme.error)
+            }
+          }
+          if (onReconcile != null && !tx.remotePayoutId.isNullOrBlank()) {
+            TextButton(onClick = { onReconcile(); onDismiss() }) {
+              Text("Reconcile Status with Server")
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      Button(onClick = {
+        onSaveNote(noteText)
+        onDismiss()
+      }) {
+        Text("Save Note")
+      }
+    },
+    dismissButton = {
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = { onDelete(); onDismiss() }) {
+          Text("Delete", color = MaterialTheme.colorScheme.error)
+        }
+        TextButton(onClick = onDismiss) { Text("Close") }
+      }
+    },
+  )
+}

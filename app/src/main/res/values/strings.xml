@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">Oistars XR</string>
+    <string name="tagline_xr">Spatial Banking &amp; OpenXR Treasury</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="sign_out">Sign out</string>
+    <string name="nav_vault">Spatial Vault</string>
+    <string name="nav_payouts">Payouts</string>
+    <string name="nav_ledger">History</string>
+    <string name="nav_profile">Account</string>
+    <string name="empty_blocks_title">No Banking Blocks Yet</string>
+    <string name="empty_blocks_subtitle">Create modular treasury, operating, or payout reserve blocks in your spatial workspace.</string>
+    <string name="empty_payouts_title">No Payout Destinations</string>
+    <string name="empty_payouts_subtitle">Link an ACH, Wire, SEPA, or XR Ledger destination to route payouts seamlessly.</string>
+    <string name="empty_ledger_title">No Transactions Recorded</string>
+    <string name="empty_ledger_subtitle">Deposits, payouts, and block transfers will appear here in real time.</string>
+</resources>

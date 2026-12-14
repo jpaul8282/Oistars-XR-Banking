@@ -1,0 +1,26 @@
+# Oistars XR Authenticated Billing Backend
+
+This lightweight Node.js service holds all Stripe secret credentials (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and connected-account IDs) strictly on the server and exposes authenticated endpoints for the Oistars XR Android app:
+
+- `GET /api/v1/billing/config` — Returns only the Stripe publishable key and server payout cap.
+- `GET /api/v1/balance` — Reads available/pending balances for the authenticated user.
+- `POST /api/v1/payment-intents` — Creates a Stripe `PaymentIntent` and returns only its short-lived `clientSecret` and `publishableKey`.
+- `POST /api/v1/payouts` — Enforces single-payout and daily payout limits, requires `Idempotency-Key`, verifies destination ownership, records an audit log, and creates the Stripe payout.
+- `POST /api/v1/payouts/:payoutId/cancel` — Verifies ownership and cancels a pending payout.
+- `POST /api/v1/payouts/:payoutId/reconcile` — Reconciles Stripe payout status server-side.
+- `POST /api/v1/webhooks/stripe` — Verifies `Stripe-Signature` HMAC-SHA256 headers and reconciles payout statuses.
+
+## Running Locally & Testing
+
+```bash
+cd backend
+npm test
+```
+
+## Connecting Android Client
+
+Set only public configuration in AI Studio Secrets (or `.env` locally — never commit `.env` or secret keys):
+
+- `OISTARS_BACKEND_URL=https://your-backend-host`
+- `STRIPE_PUBLISHABLE_KEY=pk_live_...`
+- `BACKEND_CERT_PIN_SHA256=sha256/primaryPin=,sha256/backupPin=`
