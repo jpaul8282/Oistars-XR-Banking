@@ -26,8 +26,10 @@ import androidx.compose.material.icons.rounded.ArrowOutward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -36,6 +38,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,7 +60,10 @@ import com.example.ui.state.UiState
 @Composable
 fun PayoutDestinationsScreen(
   destinationsState: UiState<List<PayoutDestination>>,
+  isBackendConfigured: Boolean = false,
   onAddDestination: () -> Unit,
+  onLinkStripeDestination: () -> Unit = onAddDestination,
+  onSyncStripeDestinations: () -> Unit = {},
   onEditDestination: (PayoutDestination) -> Unit,
   onSetPrimary: (PayoutDestination) -> Unit,
   onDeleteDestination: (PayoutDestination) -> Unit,
@@ -86,7 +92,7 @@ fun PayoutDestinationsScreen(
       val primary = destinations.firstOrNull { it.primaryDefault } ?: destinations.firstOrNull()
 
       LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize().testTag("destinations_list"),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
@@ -190,6 +196,85 @@ fun PayoutDestinationsScreen(
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Link Rail")
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // Stripe Connect Payout Rail Banner
+        item {
+          val stripeLinkedCount = destinations.count { it.isStripeLinked }
+          Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth().testTag("stripe_payout_rail_banner"),
+          ) {
+            Column(
+              modifier = Modifier.padding(16.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = "Stripe Connect Payout Rail",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                  )
+                  Text(
+                    text = if (isBackendConfigured) {
+                      "Live Stripe Gateway connected · $stripeLinkedCount linked account(s)"
+                    } else {
+                      "Ledger Sync Mode · Link a Stripe ba_*/card_* account or configure OISTARS_BACKEND_URL"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                Surface(
+                  shape = CircleShape,
+                  color = if (isBackendConfigured) {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                  } else {
+                    MaterialTheme.colorScheme.secondaryContainer
+                  },
+                ) {
+                  Text(
+                    text = if (isBackendConfigured) "STRIPE LIVE" else "STRIPE READY",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isBackendConfigured) {
+                      MaterialTheme.colorScheme.tertiary
+                    } else {
+                      MaterialTheme.colorScheme.onSecondaryContainer
+                    },
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                  )
+                }
+              }
+
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                  onClick = onLinkStripeDestination,
+                  modifier = Modifier.weight(1f).height(48.dp).testTag("link_stripe_destination_button"),
+                ) {
+                  Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text("Link Stripe Account")
+                }
+                if (isBackendConfigured) {
+                  OutlinedButton(
+                    onClick = onSyncStripeDestinations,
+                    modifier = Modifier.height(48.dp).testTag("sync_stripe_destinations_button"),
+                  ) {
+                    Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Sync")
                   }
                 }
               }
@@ -356,6 +441,20 @@ private fun PayoutDestinationCard(
             color = MaterialTheme.colorScheme.onPrimaryContainer,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
           )
+        }
+        destination.stripeExternalAccountId?.takeIf { it.isNotBlank() }?.let { extId ->
+          val maskedExt = if (extId.length > 8) "${extId.take(4)}••${extId.takeLast(4)}" else extId
+          Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.tertiaryContainer,
+          ) {
+            Text(
+              text = maskedExt,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.tertiary,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+          }
         }
         if (destination.verificationEnum == VerificationStatus.VERIFIED) {
           Row(

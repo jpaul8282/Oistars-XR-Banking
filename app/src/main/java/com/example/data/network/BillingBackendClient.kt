@@ -48,7 +48,25 @@ data class RemotePayoutResponse(
   val amountCents: Long,
   val currency: String,
   val status: String,
+  val stripeExternalAccountId: String? = null,
   val idempotencyKey: String? = null,
+)
+
+data class StripeDestinationResponse(
+  val destinationId: String,
+  val stripeExternalAccountId: String?,
+  val label: String,
+  val institutionName: String,
+  val last4: String,
+  val routingHint: String?,
+  val currency: String,
+  val primaryDefault: Boolean,
+  val verificationStatus: String,
+)
+
+data class StripeDestinationsListResponse(
+  val destinations: List<StripeDestinationResponse>,
+  val connectedAccountConfigured: Boolean,
 )
 
 class BillingBackendClient(
@@ -131,6 +149,73 @@ class BillingBackendClient(
     }
   }
 
+  suspend fun listStripeDestinations(): Result<StripeDestinationsListResponse> =
+    executeGet("/api/v1/payout-destinations/stripe") { json ->
+      val arr = json.optJSONArray("destinations")
+      val list = buildList {
+        if (arr != null) {
+          for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            add(
+              StripeDestinationResponse(
+                destinationId = obj.getString("destinationId"),
+                stripeExternalAccountId = obj.optString("stripeExternalAccountId").takeIf { it.isNotBlank() && it != "null" },
+                label = obj.optString("label", "Stripe Payout Account"),
+                institutionName = obj.optString("institutionName", "Stripe Treasury"),
+                last4 = obj.optString("last4", "0000"),
+                routingHint = obj.optString("routingHint").takeIf { it.isNotBlank() && it != "null" },
+                currency = obj.optString("currency", "USD"),
+                primaryDefault = obj.optBoolean("primaryDefault", false),
+                verificationStatus = obj.optString("verificationStatus", "VERIFIED"),
+              ),
+            )
+          }
+        }
+      }
+      StripeDestinationsListResponse(
+        destinations = list,
+        connectedAccountConfigured = json.optBoolean("connectedAccountConfigured", false),
+      )
+    }
+
+  suspend fun linkStripeDestination(
+    destinationId: String? = null,
+    externalAccountToken: String? = null,
+    stripeExternalAccountId: String? = null,
+    label: String? = null,
+    institutionName: String? = null,
+    last4: String? = null,
+    routingHint: String? = null,
+    currency: String = "USD",
+    primaryDefault: Boolean = false,
+    idempotencyKey: String = UUID.randomUUID().toString(),
+  ): Result<StripeDestinationResponse> {
+    val body = JSONObject().apply {
+      destinationId?.takeIf { it.isNotBlank() }?.let { put("destinationId", it) }
+      externalAccountToken?.takeIf { it.isNotBlank() }?.let { put("externalAccountToken", it) }
+      stripeExternalAccountId?.takeIf { it.isNotBlank() }?.let { put("stripeExternalAccountId", it) }
+      label?.takeIf { it.isNotBlank() }?.let { put("label", it.take(60)) }
+      institutionName?.takeIf { it.isNotBlank() }?.let { put("institutionName", it.take(60)) }
+      last4?.takeIf { it.isNotBlank() }?.let { put("last4", it.takeLast(4)) }
+      routingHint?.takeIf { it.isNotBlank() }?.let { put("routingHint", it.take(32)) }
+      put("currency", currency)
+      put("primaryDefault", primaryDefault)
+    }
+    return executePost("/api/v1/payout-destinations/stripe", body, idempotencyKey) { json ->
+      StripeDestinationResponse(
+        destinationId = json.getString("destinationId"),
+        stripeExternalAccountId = json.optString("stripeExternalAccountId").takeIf { it.isNotBlank() && it != "null" },
+        label = json.optString("label", "Stripe Payout Account"),
+        institutionName = json.optString("institutionName", "Stripe Treasury"),
+        last4 = json.optString("last4", "0000"),
+        routingHint = json.optString("routingHint").takeIf { it.isNotBlank() && it != "null" },
+        currency = json.optString("currency", currency),
+        primaryDefault = json.optBoolean("primaryDefault", primaryDefault),
+        verificationStatus = json.optString("verificationStatus", "VERIFIED"),
+      )
+    }
+  }
+
   suspend fun createPayout(
     amountCents: Long,
     currency: String,
@@ -150,6 +235,7 @@ class BillingBackendClient(
         amountCents = json.optLong("amountCents", amountCents),
         currency = json.optString("currency", currency),
         status = json.optString("status", "pending"),
+        stripeExternalAccountId = json.optString("stripeExternalAccountId").takeIf { it.isNotBlank() && it != "null" },
         idempotencyKey = json.optString("idempotencyKey").takeIf { it.isNotBlank() },
       )
     }

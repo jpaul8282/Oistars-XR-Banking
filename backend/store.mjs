@@ -47,11 +47,25 @@ export function createInMemoryBillingStore({ defaultDailyLimitCents = 5_000_000 
     },
 
     async registerDestination(uid, destinationId, metadata = {}) {
-      destinations.set(`${uid}:${destinationId}`, {
+      const record = {
         id: destinationId,
         uid,
+        stripeExternalAccountId: metadata.stripeExternalAccountId || null,
         ...metadata,
-      });
+        updatedAtMs: Date.now(),
+      };
+      destinations.set(`${uid}:${destinationId}`, record);
+      return record;
+    },
+
+    async listDestinations(uid) {
+      const items = [];
+      for (const entry of destinations.values()) {
+        if (entry.uid === uid) {
+          items.push(entry);
+        }
+      }
+      return items;
     },
 
     async getDailySpentCents(uid, nowMs = Date.now()) {

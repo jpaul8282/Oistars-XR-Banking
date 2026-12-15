@@ -220,6 +220,160 @@ export function createBillingApp({
         return jsonResponse(res, 201, responsePayload, corsHeaders);
       }
 
+      if (method === "GET" && pathname === "/api/v1/payout-destinations/stripe") {
+        aegisGuard.inspectRequest({ uid, action: "LIST_STRIPE_DESTINATIONS" });
+        const remoteAccounts = connectedAccountId
+          ? await stripeClient.listExternalAccounts({ stripeAccount: connectedAccountId })
+          : [];
+        for (const acc of remoteAccounts) {
+          const destId = `stripe_${acc.externalAccountId}`;
+          await store.registerDestination(uid, destId, {
+            label: `${acc.institutionName} (${acc.currency})`,
+            institutionName: acc.institutionName,
+            railType: "STRIPE",
+            accountLast4: acc.last4,
+            routingHint: acc.routingHint,
+            currency: acc.currency,
+            primaryDefault: acc.defaultForCurrency,
+            verificationStatus: acc.status,
+            stripeExternalAccountId: acc.externalAccountId,
+          });
+        }
+        const registered = (await store.listDestinations(uid))
+          .filter((d) => d.railType === "STRIPE" || Boolean(d.stripeExternalAccountId))
+          .map((d) => ({
+            destinationId: d.id,
+            stripeExternalAccountId: d.stripeExternalAccountId || null,
+            label: d.label || "Stripe Payout Account",
+            institutionName: d.institutionName || "Stripe Treasury",
+            last4: d.accountLast4 || d.last4 || "0000",
+            routingHint: d.routingHint || "Stripe Connect",
+            currency: d.currency || "USD",
+            primaryDefault: Boolean(d.primaryDefault),
+            verificationStatus: d.verificationStatus || "VERIFIED",
+          }));
+        return jsonResponse(
+          res,
+          200,
+          {
+            destinations: registered,
+            connectedAccountConfigured: Boolean(connectedAccountId),
+          },
+          corsHeaders,
+        );
+      }
+
+      if (method === "POST" && pathname === "/api/v1/payout-destinations/stripe") {
+        const idempotencyKey = requireIdempotencyKey(req);
+        const cached = await store.getIdempotentResponse(uid, "link_stripe_dest", idempotencyKey);
+        if (cached) {
+          return jsonResponse(res, 200, { ...cached, idempotentReplay: true }, corsHeaders);
+        }
+
+        const body = parseJsonBody(await readRequestBody(req));
+        aegisGuard.inspectRequest({ uid, action: "LINK_STRIPE_DESTINATION", body });
+
+        const externalAccountToken =
+          typeof body.externalAccountToken === "string" ? body.externalAccountToken.trim() : "";
+        const stripeExternalAccountId =
+          typeof body.stripeExternalAccountId === "string" ? body.stripeExternalAccountId.trim() : "";
+        const rawDestId =
+          typeof body.destinationId === "string" ? body.destinationId.trim() : "";
+
+        let resolved;
+        if (externalAccountToken) {
+          if (!/^(btok|tok)_[a-zA-Z0-9_]{6,64}$/.test(externalAccountToken)) {
+            throw new HttpRequestError(
+              "externalAccountToken must be a tokenized Stripe bank/card token (btok_* or tok_*).",
+              400,
+            );
+          }
+          const created = await stripeClient.createExternalAccount({
+            stripeAccount: connectedAccountId,
+            externalAccountToken,
+            defaultForCurrency: Boolean(body.primaryDefault),
+          });
+          const destId =
+            rawDestId && /^[a-zA-Z0-9_-]{1,128}$/.test(rawDestId)
+              ? rawDestId
+              : `stripe_${created.externalAccountId}`;
+          const label =
+            typeof body.label === "string" && body.label.trim().length >= 2
+              ? body.label.trim().slice(0, 60)
+              : `${created.institutionName} (${created.currency})`;
+          resolved = await store.registerDestination(uid, destId, {
+            label,
+            institutionName: created.institutionName,
+            railType: "STRIPE",
+            accountLast4: created.last4,
+            routingHint: created.routingHint,
+            currency: created.currency,
+            primaryDefault: Boolean(body.primaryDefault),
+            verificationStatus: created.status,
+            stripeExternalAccountId: created.externalAccountId,
+          });
+        } else {
+          if (!/^(ba|card|acct)_[a-zA-Z0-9_]{6,64}$/.test(stripeExternalAccountId)) {
+            throw new HttpRequestError(
+              "Provide either externalAccountToken (btok_*) or stripeExternalAccountId (ba_*, card_*, acct_*).",
+              400,
+            );
+          }
+          const label = typeof body.label === "string" ? body.label.trim().slice(0, 60) : "";
+          const institutionName =
+            typeof body.institutionName === "string"
+              ? body.institutionName.trim().slice(0, 60)
+              : "Stripe Treasury";
+          const last4 =
+            typeof body.last4 === "string" ? body.last4.replace(/[^a-zA-Z0-9]/g, "").slice(-4) : "";
+          if (label.length < 2 || last4.length !== 4) {
+            throw new HttpRequestError("label (>= 2 chars) and 4-char last4 are required.", 400);
+          }
+          const currency = validateCurrency(body.currency || "USD");
+          const routingHint =
+            typeof body.routingHint === "string" && body.routingHint.trim()
+              ? body.routingHint.trim().slice(0, 32)
+              : `Stripe ${stripeExternalAccountId.slice(0, 6)}`;
+          const destId =
+            rawDestId && /^[a-zA-Z0-9_-]{1,128}$/.test(rawDestId)
+              ? rawDestId
+              : `stripe_${stripeExternalAccountId}`;
+          resolved = await store.registerDestination(uid, destId, {
+            label,
+            institutionName,
+            railType: "STRIPE",
+            accountLast4: last4,
+            routingHint,
+            currency,
+            primaryDefault: Boolean(body.primaryDefault),
+            verificationStatus: "VERIFIED",
+            stripeExternalAccountId,
+          });
+        }
+
+        const responsePayload = {
+          destinationId: resolved.id,
+          stripeExternalAccountId: resolved.stripeExternalAccountId,
+          label: resolved.label,
+          institutionName: resolved.institutionName,
+          last4: resolved.accountLast4,
+          routingHint: resolved.routingHint,
+          currency: resolved.currency,
+          primaryDefault: Boolean(resolved.primaryDefault),
+          verificationStatus: resolved.verificationStatus,
+        };
+        await store.saveIdempotentResponse(uid, "link_stripe_dest", idempotencyKey, responsePayload);
+        await store.appendAuditLog({
+          uid,
+          action: "STRIPE_DESTINATION_LINKED",
+          resourceType: "payout_destination",
+          resourceId: resolved.id,
+          status: "verified",
+          metadata: { stripeExternalAccountId: resolved.stripeExternalAccountId, currency: resolved.currency },
+        });
+        return jsonResponse(res, 201, responsePayload, corsHeaders);
+      }
+
       if (method === "POST" && pathname === "/api/v1/payouts") {
         const idempotencyKey = requireIdempotencyKey(req);
         const cached = await store.getIdempotentResponse(uid, "create_payout", idempotencyKey);
@@ -267,6 +421,7 @@ export function createBillingApp({
           amountCents,
           currency,
           destinationId,
+          stripeExternalAccountId: ownedDest.stripeExternalAccountId || null,
           uid,
           description,
           idempotencyKey,
@@ -277,6 +432,7 @@ export function createBillingApp({
           id: payout.id,
           uid,
           destinationId,
+          stripeExternalAccountId: payout.destination || ownedDest.stripeExternalAccountId || null,
           amountCents: payout.amountCents,
           currency: payout.currency,
           status: payout.status,
@@ -289,6 +445,7 @@ export function createBillingApp({
           amountCents: payout.amountCents,
           currency: payout.currency,
           status: payout.status,
+          stripeExternalAccountId: payout.destination || ownedDest.stripeExternalAccountId || null,
           idempotencyKey,
           aegisRiskScore: aegisRisk.riskScore,
         };
@@ -299,7 +456,14 @@ export function createBillingApp({
           resourceType: "payout",
           resourceId: payout.id,
           status: payout.status,
-          metadata: { amountCents, currency, destinationId, idempotencyKey, aegisRisk },
+          metadata: {
+            amountCents,
+            currency,
+            destinationId,
+            stripeExternalAccountId: payout.destination || ownedDest.stripeExternalAccountId || null,
+            idempotencyKey,
+            aegisRisk,
+          },
         });
         return jsonResponse(res, 201, responsePayload, corsHeaders);
       }

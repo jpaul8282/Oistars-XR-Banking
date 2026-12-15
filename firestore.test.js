@@ -271,6 +271,49 @@ test("Owner payout_destinations create, toggle default, and reject invalid last4
         updatedAt: created,
       })
   );
+
+  // STRIPE destination with tokenized external account ID succeeds
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("payout_destinations")
+      .doc("dest_stripe_1")
+      .set({
+        label: "Stripe Connect Treasury",
+        institutionName: "Stripe Express Bank",
+        railType: "STRIPE",
+        accountLast4: "8844",
+        routingHint: "Stripe ba_live",
+        stripeExternalAccountId: "ba_1QStripeBankAcc99",
+        currency: "USD",
+        primaryDefault: false,
+        verificationStatus: "VERIFIED",
+        createdAt: created,
+        updatedAt: created,
+      })
+  );
+
+  // Reject secret keys stored in stripeExternalAccountId
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("payout_destinations")
+      .doc("dest_stripe_bad")
+      .set({
+        label: "Invalid Stripe Key",
+        institutionName: "Stripe",
+        railType: "STRIPE",
+        accountLast4: "8844",
+        stripeExternalAccountId: "sk_live_forbidden999",
+        currency: "USD",
+        primaryDefault: false,
+        verificationStatus: "VERIFIED",
+        createdAt: created,
+        updatedAt: created,
+      })
+  );
 });
 
 // --- 5. Transactions & Terminal State Locking ---

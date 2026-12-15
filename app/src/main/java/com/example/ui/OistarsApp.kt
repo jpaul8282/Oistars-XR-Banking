@@ -72,6 +72,7 @@ import androidx.xr.compose.platform.LocalSpatialCapabilities
 import androidx.xr.compose.spatial.Orbiter
 import androidx.xr.compose.spatial.OrbiterPosition
 import androidx.xr.compose.spatial.Subspace
+import androidx.xr.compose.subspace.SpatialColumn
 import androidx.xr.compose.subspace.SpatialPanel
 import androidx.xr.compose.subspace.SpatialRow
 import androidx.xr.compose.subspace.layout.SubspaceModifier
@@ -91,6 +92,7 @@ import com.example.data.model.BankTransaction
 import com.example.data.model.BankingBlock
 import com.example.data.model.CurrencyCode
 import com.example.data.model.PayoutDestination
+import com.example.data.model.PayoutRailType
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.security.AegisDecision
@@ -107,6 +109,8 @@ import com.example.ui.screens.TransactionHistoryScreen
 import com.example.ui.state.AppSection
 import com.example.ui.state.OistarsViewModel
 import com.example.ui.state.UiState
+import com.example.ui.xr.SpatialIncomeExpenseTrendChart3D
+import com.example.ui.xr.TrendTimeWindow
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -199,6 +203,7 @@ private fun OistarsAuthenticatedShell(
   var editingBlock by remember { mutableStateOf<BankingBlock?>(null) }
   var showDestinationDialog by remember { mutableStateOf(false) }
   var editingDestination by remember { mutableStateOf<PayoutDestination?>(null) }
+  var initialDestinationRail by remember { mutableStateOf(PayoutRailType.ACH) }
   var showTxDialog by remember { mutableStateOf(false) }
   var initialTxType by remember { mutableStateOf(TransactionType.PAYOUT) }
   var inspectingTx by remember { mutableStateOf<BankTransaction?>(null) }
@@ -293,12 +298,21 @@ private fun OistarsAuthenticatedShell(
 
       AppSection.PAYOUT_RAILS -> PayoutDestinationsScreen(
         destinationsState = destinationsState,
+        isBackendConfigured = viewModel.isBackendConfigured,
         onAddDestination = {
           editingDestination = null
+          initialDestinationRail = PayoutRailType.ACH
           showDestinationDialog = true
         },
+        onLinkStripeDestination = {
+          editingDestination = null
+          initialDestinationRail = PayoutRailType.STRIPE
+          showDestinationDialog = true
+        },
+        onSyncStripeDestinations = viewModel::syncStripePayoutDestinations,
         onEditDestination = { dest ->
           editingDestination = dest
+          initialDestinationRail = dest.railEnum
           showDestinationDialog = true
         },
         onSetPrimary = { dest ->
@@ -405,12 +419,21 @@ private fun OistarsAuthenticatedShell(
           ) { innerPadding ->
             PayoutDestinationsScreen(
               destinationsState = destinationsState,
+              isBackendConfigured = viewModel.isBackendConfigured,
               onAddDestination = {
                 editingDestination = null
+                initialDestinationRail = PayoutRailType.ACH
                 showDestinationDialog = true
               },
+              onLinkStripeDestination = {
+                editingDestination = null
+                initialDestinationRail = PayoutRailType.STRIPE
+                showDestinationDialog = true
+              },
+              onSyncStripeDestinations = viewModel::syncStripePayoutDestinations,
               onEditDestination = { dest ->
                 editingDestination = dest
+                initialDestinationRail = dest.railEnum
                 showDestinationDialog = true
               },
               onSetPrimary = { dest ->
@@ -506,31 +529,85 @@ private fun OistarsAuthenticatedShell(
           }
         }
 
-        SpatialPanel(
-          modifier = SubspaceModifier
-            .width(420.dp)
-            .height(740.dp)
-            .movable()
-            .resizable(),
-        ) {
-          // Supporting XR Pane: Live 3D Spatial Graph & Transaction Ledger alongside Spatial Vault
-          Scaffold(
-            topBar = {
-              TopAppBar(title = { Text("3D Telemetry & Ledger") })
-            },
-          ) { innerPadding ->
-            TransactionHistoryScreen(
-              transactionsState = transactionsState,
-              destinations = destinations,
-              defaultCurrency = defaultCurrency,
-              isSpatialSessionActive = isSpatialUiEnabled,
-              onNewTransaction = {
-                initialTxType = TransactionType.PAYOUT
-                showTxDialog = true
+        SpatialColumn {
+          var xrTrendWindow by remember { mutableStateOf(TrendTimeWindow.DAYS_7) }
+
+          SpatialPanel(
+            modifier = SubspaceModifier
+              .width(460.dp)
+              .height(440.dp)
+              .movable()
+              .resizable(),
+          ) {
+            Orbiter(
+              position = OrbiterPosition.TopCenter(
+                verticalEdgeAlignment = OrbiterPosition.EdgeAlignment.Outside,
+                offset = DpVolumeOffset(y = 16.dp),
+              ),
+            ) {
+              Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  TrendTimeWindow.entries.forEach { win ->
+                    androidx.compose.material3.FilterChip(
+                      selected = xrTrendWindow == win,
+                      onClick = { xrTrendWindow = win },
+                      label = { Text(win.label, style = MaterialTheme.typography.labelSmall) },
+                    )
+                  }
+                }
+              }
+            }
+            Scaffold(
+              topBar = {
+                TopAppBar(title = { Text("3D Income & Expense Trends") })
               },
-              onSelectTransaction = { tx -> inspectingTx = tx },
-              modifier = Modifier.padding(innerPadding),
-            )
+            ) { innerPadding ->
+              Box(modifier = Modifier.padding(innerPadding).padding(horizontal = 12.dp, vertical = 6.dp)) {
+                SpatialIncomeExpenseTrendChart3D(
+                  transactions = transactions,
+                  defaultCurrency = defaultCurrency,
+                  isSpatialSessionActive = isSpatialUiEnabled,
+                  externalWindow = xrTrendWindow,
+                  onSelectWindow = { xrTrendWindow = it },
+                  onInspectTransaction = { tx -> inspectingTx = tx },
+                )
+              }
+            }
+          }
+
+          SpatialPanel(
+            modifier = SubspaceModifier
+              .width(460.dp)
+              .height(340.dp)
+              .movable()
+              .resizable(),
+          ) {
+            Scaffold(
+              topBar = {
+                TopAppBar(title = { Text("3D Telemetry & Ledger") })
+              },
+            ) { innerPadding ->
+              TransactionHistoryScreen(
+                transactionsState = transactionsState,
+                destinations = destinations,
+                defaultCurrency = defaultCurrency,
+                isSpatialSessionActive = isSpatialUiEnabled,
+                onNewTransaction = {
+                  initialTxType = TransactionType.PAYOUT
+                  showTxDialog = true
+                },
+                onSelectTransaction = { tx -> inspectingTx = tx },
+                modifier = Modifier.padding(innerPadding),
+              )
+            }
           }
         }
       }
@@ -703,8 +780,10 @@ private fun OistarsAuthenticatedShell(
     PayoutDestinationDialog(
       existing = editingDestination,
       defaultCurrency = defaultCurrency,
+      initialRail = initialDestinationRail,
+      isBackendConfigured = viewModel.isBackendConfigured,
       onDismiss = { showDestinationDialog = false },
-      onConfirmCreate = { label, inst, rail, last4, hint, curr, primary ->
+      onConfirmCreate = { label, inst, rail, last4, hint, curr, primary, stripeExtId, stripeToken ->
         viewModel.createPayoutDestination(
           label = label,
           institutionName = inst,
@@ -713,9 +792,11 @@ private fun OistarsAuthenticatedShell(
           routingHint = hint,
           currency = curr,
           primaryDefault = primary,
+          stripeExternalAccountId = stripeExtId,
+          stripeBankToken = stripeToken,
         )
       },
-      onConfirmUpdate = { id, label, inst, rail, last4, hint, curr ->
+      onConfirmUpdate = { id, label, inst, rail, last4, hint, curr, stripeExtId ->
         viewModel.updatePayoutDestination(
           destinationId = id,
           label = label,
@@ -726,6 +807,7 @@ private fun OistarsAuthenticatedShell(
           currency = curr,
           verificationStatus = editingDestination?.verificationEnum
             ?: com.example.data.model.VerificationStatus.VERIFIED,
+          stripeExternalAccountId = stripeExtId,
         )
       },
     )

@@ -186,6 +186,8 @@ class OistarsViewModel(
     routingHint: String?,
     currency: CurrencyCode,
     primaryDefault: Boolean,
+    stripeExternalAccountId: String? = null,
+    stripeBankToken: String? = null,
   ) = runAction("Added payout destination \"$label\"") {
     repository.createPayoutDestination(
       label = label,
@@ -195,6 +197,8 @@ class OistarsViewModel(
       routingHint = routingHint,
       currency = currency,
       primaryDefault = primaryDefault,
+      stripeExternalAccountId = stripeExternalAccountId,
+      stripeBankToken = stripeBankToken,
     )
   }
 
@@ -207,6 +211,7 @@ class OistarsViewModel(
     routingHint: String?,
     currency: CurrencyCode,
     verificationStatus: VerificationStatus,
+    stripeExternalAccountId: String? = null,
   ) = runAction("Updated payout destination") {
     repository.updatePayoutDestination(
       destinationId = destinationId,
@@ -217,7 +222,27 @@ class OistarsViewModel(
       routingHint = routingHint,
       currency = currency,
       verificationStatus = verificationStatus,
+      stripeExternalAccountId = stripeExternalAccountId,
     )
+  }
+
+  fun syncStripePayoutDestinations() {
+    viewModelScope.launch {
+      _isBusy.value = true
+      val result = repository.syncStripePayoutDestinations()
+      _isBusy.value = false
+      result
+        .onSuccess { count ->
+          _actionMessage.value = if (count > 0) {
+            "Synced $count Stripe payout destination(s)"
+          } else {
+            "No external Stripe payout accounts found on connected account"
+          }
+        }
+        .onFailure { err ->
+          _actionMessage.value = err.localizedMessage ?: "Failed to sync Stripe destinations"
+        }
+    }
   }
 
   fun setPrimaryPayoutDestination(destinationId: String, label: String) =

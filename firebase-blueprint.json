@@ -71,9 +71,10 @@
       "properties": {
         "label": { "type": "string" },
         "institutionName": { "type": "string" },
-        "railType": { "type": "string", "enum": ["ACH", "WIRE", "SEPA", "INSTANT_CARD", "XR_LEDGER"] },
+        "railType": { "type": "string", "enum": ["ACH", "WIRE", "SEPA", "STRIPE", "INSTANT_CARD", "XR_LEDGER"] },
         "accountLast4": { "type": "string" },
         "routingHint": { "type": "string" },
+        "stripeExternalAccountId": { "type": "string" },
         "currency": { "type": "string", "enum": ["USD", "EUR", "GBP"] },
         "primaryDefault": { "type": "boolean" },
         "verificationStatus": { "type": "string", "enum": ["VERIFIED", "PENDING"] },

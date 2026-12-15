@@ -70,13 +70,49 @@ function buildTestHarness({ secretKey = "sk_test_mock_server_only", webhookSecre
         { status: 200 },
       );
     }
+    if (path === "/v1/accounts/acct_test_1/external_accounts" && init.method === "GET") {
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: "ba_live_sync_99",
+              object: "bank_account",
+              bank_name: "ING Bank N.V.",
+              last4: "2146",
+              routing_number: "INGBLA2",
+              currency: "eur",
+              default_for_currency: true,
+              status: "verified",
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    if (path === "/v1/accounts/acct_test_1/external_accounts" && init.method === "POST") {
+      return new Response(
+        JSON.stringify({
+          id: "ba_attached_1",
+          object: "bank_account",
+          bank_name: "Stripe Treasury Clearing",
+          last4: "8844",
+          routing_number: "110000000",
+          currency: "usd",
+          default_for_currency: true,
+          status: "verified",
+        }),
+        { status: 200 },
+      );
+    }
     if (path === "/v1/payouts") {
       const count = stripeCalls.filter((c) => c.targetUrl.endsWith("/v1/payouts")).length;
+      const bodyParams = new URLSearchParams(String(init.body || ""));
       return new Response(
         JSON.stringify({
           id: `po_${count}`,
           amount: 40000,
-          currency: "usd",
+          currency: bodyParams.get("currency") || "usd",
+          destination: bodyParams.get("destination") || null,
           status: "pending",
           arrival_date: 1790000000,
         }),
@@ -350,3 +386,70 @@ test("AEGIS backend guard blocks secret/PAN leaks and throttles payout bursts", 
   assert.equal(throttled.statusCode, 429);
   assert.ok(throttled.json.error.includes("AEGIS"));
 });
+
+test("links tokenized Stripe external account, syncs destinations, and routes payouts to ba_* destination", async () => {
+  const { app, store, stripeCalls } = buildTestHarness();
+  await store.setConnectedAccountId("alice_1", "acct_test_1");
+
+  // 1. Sync external accounts from connected Stripe account
+  const syncRes = await invokeApp(app, {
+    method: "GET",
+    url: "/api/v1/payout-destinations/stripe",
+    headers: { Authorization: "Bearer token_alice" },
+  });
+  assert.equal(syncRes.statusCode, 200);
+  assert.equal(syncRes.json.connectedAccountConfigured, true);
+  assert.equal(syncRes.json.destinations.length, 1);
+  assert.equal(syncRes.json.destinations[0].stripeExternalAccountId, "ba_live_sync_99");
+  assert.equal(syncRes.json.destinations[0].last4, "2146");
+
+  // 2. Attach tokenized bank account btok_*
+  const linkRes = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/payout-destinations/stripe",
+    headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_link_stripe_1" },
+    body: JSON.stringify({
+      externalAccountToken: "btok_test_us_checking",
+      label: "Stripe Treasury USD",
+      primaryDefault: true,
+    }),
+  });
+  assert.equal(linkRes.statusCode, 201);
+  assert.equal(linkRes.json.stripeExternalAccountId, "ba_attached_1");
+  assert.equal(linkRes.json.last4, "8844");
+
+  // 3. Payout to that linked Stripe destination passes destination=ba_attached_1 to Stripe /v1/payouts
+  const payoutRes = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/payouts",
+    headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_payout_stripe_1" },
+    body: JSON.stringify({
+      amountCents: 25_000,
+      currency: "USD",
+      destinationId: linkRes.json.destinationId,
+      description: "Live Stripe rail payout",
+    }),
+  });
+  assert.equal(payoutRes.statusCode, 201);
+  assert.equal(payoutRes.json.stripeExternalAccountId, "ba_attached_1");
+
+  const payoutCall = stripeCalls.find((c) => c.targetUrl.endsWith("/v1/payouts"));
+  assert.ok(payoutCall);
+  const sentParams = new URLSearchParams(String(payoutCall.body || ""));
+  assert.equal(sentParams.get("destination"), "ba_attached_1");
+
+  // 4. Reject secret keys or raw IBANs in Stripe destination payload
+  const badRes = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/payout-destinations/stripe",
+    headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_link_bad_1" },
+    body: JSON.stringify({
+      stripeExternalAccountId: "sk_live_forbidden999",
+      label: "Bad Key",
+      last4: "9999",
+      currency: "USD",
+    }),
+  });
+  assert.equal(badRes.statusCode, 400);
+});
+

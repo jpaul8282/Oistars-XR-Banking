@@ -113,26 +113,91 @@ export function createStripeClient({
       };
     },
 
-    async createPayout({ amountCents, currency, destinationId, uid, description, idempotencyKey, stripeAccount }) {
+    async createPayout({
+      amountCents,
+      currency,
+      destinationId,
+      stripeExternalAccountId = null,
+      uid,
+      description,
+      idempotencyKey,
+      stripeAccount,
+    }) {
+      const params = {
+        amount: amountCents,
+        currency: currency.toLowerCase(),
+        description: description || "Oistars XR treasury payout",
+        metadata: {
+          firebase_uid: uid,
+          destination_id: destinationId,
+        },
+      };
+      if (stripeExternalAccountId) {
+        params.destination = stripeExternalAccountId;
+      }
       const payout = await requestStripe("POST", "/payouts", {
         idempotencyKey,
         stripeAccount,
-        params: {
-          amount: amountCents,
-          currency: currency.toLowerCase(),
-          description: description || "Oistars XR treasury payout",
-          metadata: {
-            firebase_uid: uid,
-            destination_id: destinationId,
-          },
-        },
+        params,
       });
       return {
         id: payout.id,
         amountCents: payout.amount,
         currency: String(payout.currency || currency).toUpperCase(),
         status: payout.status,
+        destination: payout.destination || stripeExternalAccountId || null,
         arrivalDate: payout.arrival_date ?? null,
+      };
+    },
+
+    async listExternalAccounts({ stripeAccount, limit = 20 } = {}) {
+      if (!stripeAccount) {
+        return [];
+      }
+      const res = await requestStripe(
+        "GET",
+        `/accounts/${encodeURIComponent(stripeAccount)}/external_accounts?limit=${Math.min(Math.max(1, limit), 50)}`,
+      );
+      const items = Array.isArray(res.data) ? res.data : [];
+      return items.map((acc) => ({
+        externalAccountId: acc.id,
+        objectType: acc.object || "bank_account",
+        institutionName: acc.bank_name || acc.brand || "Stripe Connected Bank",
+        last4: String(acc.last4 || "0000").slice(-4),
+        routingHint: acc.routing_number ? `•••• ${String(acc.routing_number).slice(-4)}` : acc.country || "STRIPE",
+        currency: String(acc.currency || "usd").toUpperCase(),
+        defaultForCurrency: Boolean(acc.default_for_currency),
+        status: acc.status === "errored" || acc.status === "verification_failed" ? "PENDING" : "VERIFIED",
+      }));
+    },
+
+    async createExternalAccount({ stripeAccount, externalAccountToken, defaultForCurrency = false }) {
+      if (!stripeAccount) {
+        throw new StripeGatewayError(
+          "STRIPE_DEFAULT_CONNECTED_ACCOUNT_ID must be configured to attach tokenized external accounts.",
+          400,
+          "connected_account_required",
+        );
+      }
+      const acc = await requestStripe(
+        "POST",
+        `/accounts/${encodeURIComponent(stripeAccount)}/external_accounts`,
+        {
+          params: {
+            external_account: externalAccountToken,
+            default_for_currency: defaultForCurrency ? "true" : "false",
+          },
+        },
+      );
+      return {
+        externalAccountId: acc.id,
+        objectType: acc.object || "bank_account",
+        institutionName: acc.bank_name || acc.brand || "Stripe Connected Bank",
+        last4: String(acc.last4 || "0000").slice(-4),
+        routingHint: acc.routing_number ? `•••• ${String(acc.routing_number).slice(-4)}` : acc.country || "STRIPE",
+        currency: String(acc.currency || "usd").toUpperCase(),
+        defaultForCurrency: Boolean(acc.default_for_currency),
+        status: "VERIFIED",
       };
     },
 

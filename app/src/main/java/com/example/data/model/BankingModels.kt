@@ -67,6 +67,7 @@ enum class PayoutRailType(val label: String, val settlementEta: String) {
   ACH("ACH Bank Transfer", "1–2 business days"),
   WIRE("FedWire / SWIFT", "Same-day settlement"),
   SEPA("SEPA Instant", "Under 30 seconds"),
+  STRIPE("Stripe Connect Payout", "Instant / 1–2 days"),
   INSTANT_CARD("Instant Debit Rail", "Real-time"),
   XR_LEDGER("XR Spatial Clearing", "Instant finality");
 
@@ -173,6 +174,7 @@ data class PayoutDestination(
   val railType: String = PayoutRailType.ACH.name,
   val accountLast4: String = "0000",
   val routingHint: String? = null,
+  val stripeExternalAccountId: String? = null,
   val currency: String = CurrencyCode.USD.name,
   val primaryDefault: Boolean = false,
   val verificationStatus: String = VerificationStatus.VERIFIED.name,
@@ -182,6 +184,7 @@ data class PayoutDestination(
   val railEnum: PayoutRailType get() = PayoutRailType.fromRaw(railType)
   val currencyEnum: CurrencyCode get() = CurrencyCode.fromRaw(currency)
   val verificationEnum: VerificationStatus get() = VerificationStatus.fromRaw(verificationStatus)
+  val isStripeLinked: Boolean get() = railEnum == PayoutRailType.STRIPE || !stripeExternalAccountId.isNullOrBlank()
 }
 
 @Keep
@@ -214,6 +217,8 @@ object SensitiveInputValidator {
   private val panPattern = Regex("""(?:\d[ -]*?){13,19}""")
   private val ibanPattern = Regex("""\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b""")
   private val stripeSecretPattern = Regex("""\b(?:sk|rk|whsec)_(?:live|test)_[A-Za-z0-9]+\b""")
+  private val stripeExternalAccountPattern = Regex("""^(?:ba|card|acct)_[A-Za-z0-9_]{6,58}$""")
+  private val stripeBankTokenPattern = Regex("""^(?:btok|tok)_[A-Za-z0-9_]{6,58}$""")
 
   fun containsDisallowedSensitiveData(input: String?): Boolean {
     if (input.isNullOrBlank()) return false
@@ -222,6 +227,12 @@ object SensitiveInputValidator {
       ibanPattern.containsMatchIn(normalized) ||
       stripeSecretPattern.containsMatchIn(input)
   }
+
+  fun isValidStripeExternalAccountId(input: String?): Boolean =
+    !input.isNullOrBlank() && stripeExternalAccountPattern.matches(input.trim())
+
+  fun isValidStripeBankToken(input: String?): Boolean =
+    !input.isNullOrBlank() && stripeBankTokenPattern.matches(input.trim())
 }
 
 fun formatCents(cents: Long, currencyCode: CurrencyCode = CurrencyCode.USD): String {

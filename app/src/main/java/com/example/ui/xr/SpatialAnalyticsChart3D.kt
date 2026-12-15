@@ -97,6 +97,7 @@ enum class SpatialChartMode(val label: String) {
   GRAPH("3D Graph"),
   CATEGORIES("Categories"),
   TIMELINE("Timeline"),
+  TRENDS("Income/Expense"),
 }
 
 enum class ChartNodeKind { CATEGORY, TRANSACTION, DESTINATION }
@@ -304,6 +305,34 @@ fun SpatialAnalyticsChart3D(
       .testTag("spatial_analytics_chart_3d"),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
+    if (chartMode == SpatialChartMode.TRENDS) {
+      Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        SpatialChartMode.entries.forEach { mode ->
+          FilterChip(
+            selected = chartMode == mode,
+            onClick = { chartMode = mode },
+            leadingIcon = if (mode == SpatialChartMode.TIMELINE) {
+              { Icon(Icons.Rounded.Timeline, contentDescription = null, modifier = Modifier.size(14.dp)) }
+            } else {
+              null
+            },
+            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+            modifier = Modifier.testTag("chart_mode_${mode.name.lowercase()}"),
+          )
+        }
+      }
+      SpatialIncomeExpenseTrendChart3D(
+        transactions = transactions,
+        defaultCurrency = defaultCurrency,
+        isSpatialSessionActive = isSpatialSessionActive,
+        onInspectTransaction = onSelectTransaction,
+      )
+      return@Column
+    }
+
     Surface(
       shape = MaterialTheme.shapes.large,
       color = surfaceColor,

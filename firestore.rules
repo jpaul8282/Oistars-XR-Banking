@@ -70,9 +70,10 @@ service cloud.firestore {
     function isValidPayoutDestination(data) {
       return data.label is string && data.label.size() >= 2 && data.label.size() <= 60 &&
              data.institutionName is string && data.institutionName.size() >= 2 && data.institutionName.size() <= 60 &&
-             data.railType is string && data.railType in ['ACH', 'WIRE', 'SEPA', 'INSTANT_CARD', 'XR_LEDGER'] &&
+             data.railType is string && data.railType in ['ACH', 'WIRE', 'SEPA', 'STRIPE', 'INSTANT_CARD', 'XR_LEDGER'] &&
              data.accountLast4 is string && data.accountLast4.size() == 4 && data.accountLast4.matches('^[a-zA-Z0-9]{4}$') &&
              (!('routingHint' in data) || (data.routingHint is string && data.routingHint.size() <= 32)) &&
+             (!('stripeExternalAccountId' in data) || (data.stripeExternalAccountId is string && data.stripeExternalAccountId.size() <= 64 && data.stripeExternalAccountId.matches('^(ba|card|acct)_[a-zA-Z0-9_]{6,58}$'))) &&
              isValidCurrency(data.currency) &&
              data.primaryDefault is bool &&
              data.verificationStatus is string && data.verificationStatus in ['VERIFIED', 'PENDING'] &&
@@ -190,8 +191,8 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'label', 'institutionName', 'railType', 'accountLast4',
-                           'routingHint', 'currency', 'primaryDefault', 'verificationStatus',
-                           'createdAt', 'updatedAt'
+                           'routingHint', 'stripeExternalAccountId', 'currency',
+                           'primaryDefault', 'verificationStatus', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidPayoutDestination(incoming());
 
@@ -203,8 +204,8 @@ service cloud.firestore {
                            // Action: Edit Payout Destination Details
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'label', 'institutionName', 'railType', 'accountLast4',
-                             'routingHint', 'currency', 'primaryDefault', 'verificationStatus',
-                             'updatedAt'
+                             'routingHint', 'stripeExternalAccountId', 'currency',
+                             'primaryDefault', 'verificationStatus', 'updatedAt'
                            ]) ||
                            // Action: Toggle Primary Default Destination
                            incoming().diff(existing()).affectedKeys().hasOnly([

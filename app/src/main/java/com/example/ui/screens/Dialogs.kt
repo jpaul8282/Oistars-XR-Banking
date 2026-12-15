@@ -288,6 +288,8 @@ fun BlockEditorDialog(
 fun PayoutDestinationDialog(
   existing: PayoutDestination?,
   defaultCurrency: CurrencyCode,
+  initialRail: PayoutRailType = PayoutRailType.ACH,
+  isBackendConfigured: Boolean = false,
   onDismiss: () -> Unit,
   onConfirmCreate: (
     label: String,
@@ -297,6 +299,8 @@ fun PayoutDestinationDialog(
     routingHint: String?,
     currency: CurrencyCode,
     primaryDefault: Boolean,
+    stripeExternalAccountId: String?,
+    stripeBankToken: String?,
   ) -> Unit,
   onConfirmUpdate: (
     id: String,
@@ -306,13 +310,29 @@ fun PayoutDestinationDialog(
     last4: String,
     routingHint: String?,
     currency: CurrencyCode,
+    stripeExternalAccountId: String?,
   ) -> Unit,
 ) {
-  var label by remember(existing) { mutableStateOf(existing?.label ?: "") }
-  var institution by remember(existing) { mutableStateOf(existing?.institutionName ?: "") }
-  var rail by remember(existing) { mutableStateOf(existing?.railEnum ?: PayoutRailType.ACH) }
+  var label by remember(existing, initialRail) {
+    mutableStateOf(
+      existing?.label
+        ?: if (initialRail == PayoutRailType.STRIPE) "Stripe Connect Treasury" else "",
+    )
+  }
+  var institution by remember(existing, initialRail) {
+    mutableStateOf(
+      existing?.institutionName
+        ?: if (initialRail == PayoutRailType.STRIPE) "Stripe Express Treasury" else "",
+    )
+  }
+  var rail by remember(existing, initialRail) {
+    mutableStateOf(existing?.railEnum ?: initialRail)
+  }
   var last4 by remember(existing) { mutableStateOf(existing?.accountLast4 ?: "") }
   var routingHint by remember(existing) { mutableStateOf(existing?.routingHint ?: "") }
+  var stripeAccountOrToken by remember(existing) {
+    mutableStateOf(existing?.stripeExternalAccountId ?: "")
+  }
   var currency by remember(existing) { mutableStateOf(existing?.currencyEnum ?: defaultCurrency) }
   var primaryDefault by remember(existing) { mutableStateOf(existing?.primaryDefault ?: false) }
   var errorText by remember { mutableStateOf<String?>(null) }
@@ -321,7 +341,11 @@ fun PayoutDestinationDialog(
     onDismissRequest = onDismiss,
     title = {
       Text(
-        text = if (existing == null) "Add Payout Destination" else "Edit Payout Destination",
+        text = when {
+          existing != null -> "Edit Payout Destination"
+          rail == PayoutRailType.STRIPE -> "Link Stripe Payout Destination"
+          else -> "Add Payout Destination"
+        },
         style = MaterialTheme.typography.headlineSmall,
       )
     },
@@ -336,7 +360,12 @@ fun PayoutDestinationDialog(
           value = label,
           onValueChange = { label = it.take(60); errorText = null },
           label = { Text("Destination Label") },
-          placeholder = { Text("e.g., Chase Operating Checking") },
+          placeholder = {
+            Text(
+              if (rail == PayoutRailType.STRIPE) "e.g., Stripe Connect Treasury"
+              else "e.g., Chase Operating Checking",
+            )
+          },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("destination_label_input"),
         )
@@ -344,7 +373,12 @@ fun PayoutDestinationDialog(
           value = institution,
           onValueChange = { institution = it.take(60); errorText = null },
           label = { Text("Bank or Settlement Institution") },
-          placeholder = { Text("e.g., JPMorgan Chase") },
+          placeholder = {
+            Text(
+              if (rail == PayoutRailType.STRIPE) "e.g., Stripe Express Treasury"
+              else "e.g., JPMorgan Chase",
+            )
+          },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("destination_institution_input"),
         )
@@ -357,10 +391,46 @@ fun PayoutDestinationDialog(
           PayoutRailType.entries.forEach { item ->
             FilterChip(
               selected = rail == item,
-              onClick = { rail = item },
+              onClick = {
+                rail = item
+                errorText = null
+                if (item == PayoutRailType.STRIPE && institution.isBlank()) {
+                  institution = "Stripe Express Treasury"
+                }
+              },
               label = { Text(item.label) },
+              modifier = Modifier.testTag("rail_chip_${item.name.lowercase()}"),
             )
           }
+        }
+
+        if (rail == PayoutRailType.STRIPE) {
+          Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = if (isBackendConfigured) {
+                "Live Stripe Billing Gateway connected. Enter a Stripe external account (ba_*/card_*) or bank token (btok_*) to route payouts directly via Stripe."
+              } else {
+                "Enter a tokenized Stripe external account (ba_*/card_*) + last 4 digits. Set OISTARS_BACKEND_URL & Stripe keys in Secrets to route live transfers."
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onPrimaryContainer,
+              modifier = Modifier.padding(10.dp),
+            )
+          }
+          OutlinedTextField(
+            value = stripeAccountOrToken,
+            onValueChange = { stripeAccountOrToken = it.trim().take(64); errorText = null },
+            label = { Text("Stripe Account ID or Bank Token") },
+            placeholder = { Text("ba_... or btok_...") },
+            supportingText = { Text("Accepts ba_*, card_*, acct_*, or btok_* tokens (never secret keys)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("destination_stripe_id_input"),
+          )
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -380,7 +450,9 @@ fun PayoutDestinationDialog(
             value = routingHint,
             onValueChange = { routingHint = it.take(32) },
             label = { Text("Routing Hint") },
-            placeholder = { Text("Route INGBLA2") },
+            placeholder = {
+              Text(if (rail == PayoutRailType.STRIPE) "Stripe Connect" else "Route INGBLA2")
+            },
             singleLine = true,
             modifier = Modifier.weight(1.4f).testTag("destination_routing_input"),
           )
@@ -430,7 +502,32 @@ fun PayoutDestinationDialog(
             errorText = "Institution name must be at least 2 characters."
             return@Button
           }
-          if (last4.trim().length != 4) {
+          val trimmedStripeInput = stripeAccountOrToken.trim()
+          val isTokenInput = rail == PayoutRailType.STRIPE &&
+            SensitiveInputValidator.isValidStripeBankToken(trimmedStripeInput)
+          val isExternalIdInput = rail == PayoutRailType.STRIPE &&
+            SensitiveInputValidator.isValidStripeExternalAccountId(trimmedStripeInput)
+
+          if (rail == PayoutRailType.STRIPE && trimmedStripeInput.isNotEmpty()) {
+            if (SensitiveInputValidator.containsDisallowedSensitiveData(trimmedStripeInput)) {
+              errorText = "Never enter Stripe secret keys (sk_*/rk_*), raw cards, or raw IBANs."
+              return@Button
+            }
+            if (!isTokenInput && !isExternalIdInput) {
+              errorText = "Stripe ID must start with ba_, card_, acct_, btok_, or tok_."
+              return@Button
+            }
+            if (isTokenInput && existing != null) {
+              errorText = "Bank tokens (btok_*) can only be attached when creating a new Stripe destination."
+              return@Button
+            }
+            if (isTokenInput && !isBackendConfigured) {
+              errorText = "Configure OISTARS_BACKEND_URL to attach a btok_* token via Stripe."
+              return@Button
+            }
+          }
+
+          if (!isTokenInput && last4.trim().length != 4) {
             errorText = "Account last 4 must be exactly 4 characters."
             return@Button
           }
@@ -441,15 +538,22 @@ fun PayoutDestinationDialog(
             errorText = "Enter only last 4 digits and a masked hint—never full card, IBAN, or secret keys."
             return@Button
           }
+
+          val finalExtId = if (rail == PayoutRailType.STRIPE && isExternalIdInput) trimmedStripeInput else null
+          val finalToken = if (rail == PayoutRailType.STRIPE && isTokenInput) trimmedStripeInput else null
+          val resolvedLast4 = last4.trim().ifBlank { "0000" }
+
           if (existing == null) {
             onConfirmCreate(
               label.trim(),
               institution.trim(),
               rail,
-              last4.trim(),
+              resolvedLast4,
               routingHint.trim().takeIf { it.isNotEmpty() },
               currency,
               primaryDefault,
+              finalExtId,
+              finalToken,
             )
           } else {
             onConfirmUpdate(
@@ -457,9 +561,10 @@ fun PayoutDestinationDialog(
               label.trim(),
               institution.trim(),
               rail,
-              last4.trim(),
+              resolvedLast4,
               routingHint.trim().takeIf { it.isNotEmpty() },
               currency,
+              finalExtId,
             )
           }
           onDismiss()

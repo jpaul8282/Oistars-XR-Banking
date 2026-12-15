@@ -391,27 +391,79 @@ class OistarsRepository(
     routingHint: String?,
     currency: CurrencyCode,
     primaryDefault: Boolean,
+    stripeExternalAccountId: String? = null,
+    stripeBankToken: String? = null,
   ): Result<Unit> {
     var docPath = "users/unauthenticated/payout_destinations"
     return try {
       val uid = requireUserId()
-      val cleanLabel = label.trim().take(60)
-      val cleanInstitution = institutionName.trim().take(60)
-      val cleanLast4 = accountLast4.trim().filter { it.isLetterOrDigit() }.takeLast(4)
+      var cleanLabel = label.trim().take(60)
+      var cleanInstitution = institutionName.trim().take(60)
+      var cleanLast4 = accountLast4.trim().filter { it.isLetterOrDigit() }.takeLast(4)
+      var cleanHint = routingHint?.trim()?.take(32)?.takeIf { it.isNotEmpty() }
+      var resolvedCurrency = currency
+      var resolvedStripeExtId = stripeExternalAccountId?.trim()?.takeIf { it.isNotEmpty() }
+      val cleanBankToken = stripeBankToken?.trim()?.takeIf { it.isNotEmpty() }
+
       require(cleanLabel.length >= 2) { "Destination label must be at least 2 characters." }
       require(cleanInstitution.length >= 2) { "Institution name must be at least 2 characters." }
-      require(cleanLast4.length == 4) { "Account last 4 must be 4 alphanumeric characters." }
       require(
         !SensitiveInputValidator.containsDisallowedSensitiveData(cleanLabel) &&
           !SensitiveInputValidator.containsDisallowedSensitiveData(cleanInstitution) &&
-          !SensitiveInputValidator.containsDisallowedSensitiveData(routingHint),
+          !SensitiveInputValidator.containsDisallowedSensitiveData(cleanHint) &&
+          !SensitiveInputValidator.containsDisallowedSensitiveData(resolvedStripeExtId) &&
+          !SensitiveInputValidator.containsDisallowedSensitiveData(cleanBankToken),
       ) {
-        "Do not store full PAN, CVC, IBAN, or secret keys. Enter only last 4 digits and a masked hint."
+        "Do not store full PAN, CVC, IBAN, or secret keys. Enter only last 4 digits and a tokenized Stripe ID."
       }
+
+      if (cleanBankToken != null) {
+        require(SensitiveInputValidator.isValidStripeBankToken(cleanBankToken)) {
+          "Stripe bank token must start with btok_ or tok_."
+        }
+        val backend = billingClient?.takeIf { it.isConfigured() }
+          ?: throw IllegalStateException(
+            "Configure OISTARS_BACKEND_URL to attach a tokenized Stripe external account (btok_*).",
+          )
+        val linked = backend.linkStripeDestination(
+          externalAccountToken = cleanBankToken,
+          label = cleanLabel,
+          currency = resolvedCurrency.name,
+          primaryDefault = primaryDefault,
+        ).getOrThrow()
+        resolvedStripeExtId = linked.stripeExternalAccountId
+        cleanInstitution = linked.institutionName.take(60).ifBlank { cleanInstitution }
+        cleanLast4 = linked.last4.filter { it.isLetterOrDigit() }.takeLast(4).padStart(4, '0')
+        cleanHint = linked.routingHint?.take(32) ?: cleanHint
+        resolvedCurrency = CurrencyCode.fromRaw(linked.currency)
+      } else if (resolvedStripeExtId != null) {
+        require(SensitiveInputValidator.isValidStripeExternalAccountId(resolvedStripeExtId)) {
+          "Stripe external account ID must start with ba_, card_, or acct_."
+        }
+      }
+
+      require(cleanLast4.length == 4) { "Account last 4 must be 4 alphanumeric characters." }
 
       val collRef = db.collection("users").document(uid).collection("payout_destinations")
       val newDocRef = collRef.document()
       docPath = newDocRef.path
+
+      if (cleanBankToken == null &&
+        billingClient?.isConfigured() == true &&
+        (railType == PayoutRailType.STRIPE || resolvedStripeExtId != null) &&
+        resolvedStripeExtId != null
+      ) {
+        billingClient.linkStripeDestination(
+          destinationId = newDocRef.id,
+          stripeExternalAccountId = resolvedStripeExtId,
+          label = cleanLabel,
+          institutionName = cleanInstitution,
+          last4 = cleanLast4,
+          routingHint = cleanHint,
+          currency = resolvedCurrency.name,
+          primaryDefault = primaryDefault,
+        ).getOrThrow()
+      }
 
       val batch = db.batch()
       if (primaryDefault) {
@@ -432,8 +484,9 @@ class OistarsRepository(
           "institutionName" to cleanInstitution,
           "railType" to railType.name,
           "accountLast4" to cleanLast4,
-          "routingHint" to routingHint?.trim()?.take(32)?.takeIf { it.isNotEmpty() },
-          "currency" to currency.name,
+          "routingHint" to cleanHint,
+          "stripeExternalAccountId" to resolvedStripeExtId,
+          "currency" to resolvedCurrency.name,
           "primaryDefault" to primaryDefault,
           "verificationStatus" to VerificationStatus.VERIFIED.name,
           "createdAt" to FieldValue.serverTimestamp(),
@@ -447,6 +500,61 @@ class OistarsRepository(
       throw e
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.CREATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun syncStripePayoutDestinations(): Result<Int> {
+    var docPath = "users/unauthenticated/payout_destinations"
+    return try {
+      val uid = requireUserId()
+      val backend = billingClient?.takeIf { it.isConfigured() }
+        ?: throw IllegalStateException("Authenticated billing backend URL is not configured.")
+      val synced = backend.listStripeDestinations().getOrThrow()
+      val collRef = db.collection("users").document(uid).collection("payout_destinations")
+      docPath = collRef.path
+      if (synced.destinations.isEmpty()) {
+        return Result.success(0)
+      }
+      val batch = db.batch()
+      for (dest in synced.destinations) {
+        val docRef = collRef.document(dest.destinationId.take(128))
+        val existing = docRef.get().await()
+        val baseFields = mutableMapOf<String, Any>(
+          "label" to dest.label.trim().take(60).ifBlank { "Stripe Payout Account" },
+          "institutionName" to dest.institutionName.trim().take(60).ifBlank { "Stripe Treasury" },
+          "railType" to PayoutRailType.STRIPE.name,
+          "accountLast4" to dest.last4.filter { it.isLetterOrDigit() }.takeLast(4).padStart(4, '0'),
+          "currency" to CurrencyCode.fromRaw(dest.currency).name,
+          "primaryDefault" to dest.primaryDefault,
+          "verificationStatus" to if (dest.verificationStatus == VerificationStatus.PENDING.name) {
+            VerificationStatus.PENDING.name
+          } else {
+            VerificationStatus.VERIFIED.name
+          },
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        dest.routingHint?.trim()?.take(32)?.takeIf { it.isNotEmpty() }?.let {
+          baseFields["routingHint"] = it
+        }
+        dest.stripeExternalAccountId
+          ?.trim()
+          ?.takeIf { SensitiveInputValidator.isValidStripeExternalAccountId(it) }
+          ?.let { baseFields["stripeExternalAccountId"] = it }
+
+        if (existing.exists()) {
+          batch.update(docRef, baseFields)
+        } else {
+          baseFields["createdAt"] = FieldValue.serverTimestamp()
+          batch.set(docRef, baseFields)
+        }
+      }
+      batch.commit().await()
+      Result.success(synced.destinations.size)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, docPath)
       Result.failure(e)
     }
   }
@@ -541,6 +649,7 @@ class OistarsRepository(
     routingHint: String?,
     currency: CurrencyCode,
     verificationStatus: VerificationStatus,
+    stripeExternalAccountId: String? = null,
   ): Result<Unit> {
     var docPath = "users/unauthenticated/payout_destinations/$destinationId"
     return try {
@@ -549,15 +658,22 @@ class OistarsRepository(
       val cleanLabel = label.trim().take(60)
       val cleanInstitution = institutionName.trim().take(60)
       val cleanLast4 = accountLast4.trim().filter { it.isLetterOrDigit() }.takeLast(4)
+      val cleanStripeExtId = stripeExternalAccountId?.trim()?.takeIf { it.isNotEmpty() }
       require(cleanLabel.length >= 2) { "Destination label must be at least 2 characters." }
       require(cleanInstitution.length >= 2) { "Institution name must be at least 2 characters." }
       require(cleanLast4.length == 4) { "Account last 4 must be 4 alphanumeric characters." }
       require(
         !SensitiveInputValidator.containsDisallowedSensitiveData(cleanLabel) &&
           !SensitiveInputValidator.containsDisallowedSensitiveData(cleanInstitution) &&
-          !SensitiveInputValidator.containsDisallowedSensitiveData(routingHint),
+          !SensitiveInputValidator.containsDisallowedSensitiveData(routingHint) &&
+          !SensitiveInputValidator.containsDisallowedSensitiveData(cleanStripeExtId),
       ) {
         "Do not store full PAN, CVC, IBAN, or secret keys. Enter only last 4 digits and a masked hint."
+      }
+      if (cleanStripeExtId != null) {
+        require(SensitiveInputValidator.isValidStripeExternalAccountId(cleanStripeExtId)) {
+          "Stripe external account ID must start with ba_, card_, or acct_."
+        }
       }
 
       val docRef = db.collection("users").document(uid).collection("payout_destinations").document(destinationId)
@@ -573,6 +689,7 @@ class OistarsRepository(
           "updatedAt" to FieldValue.serverTimestamp(),
         )
       routingHint?.trim()?.take(32)?.takeIf { it.isNotEmpty() }?.let { updates["routingHint"] = it }
+      cleanStripeExtId?.let { updates["stripeExternalAccountId"] = it }
       docRef.update(updates).await()
       Result.success(Unit)
     } catch (e: CancellationException) {

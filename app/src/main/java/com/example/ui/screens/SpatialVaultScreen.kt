@@ -38,6 +38,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -46,6 +47,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,6 +78,7 @@ import com.example.security.AegisPosture
 import com.example.security.AegisPostureLevel
 import com.example.ui.state.UiState
 import com.example.ui.xr.SpatialBankingCanvas
+import com.example.ui.xr.SpatialIncomeExpenseTrendChart3D
 
 @Composable
 fun SpatialVaultScreen(
@@ -141,6 +147,7 @@ fun SpatialVaultScreen(
         }
         .sumOf { it.amountCents }
       val pendingCount = transactions.count { it.statusEnum == TransactionStatus.PENDING }
+      var showTrendViewport by rememberSaveable { mutableStateOf(false) }
 
       LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -311,19 +318,48 @@ fun SpatialVaultScreen(
           }
         }
 
-        // Interactive 3D OpenXR Banking Blocks, Payout Rails & Transaction Flows Viewport
+        // Spatial 3D Viewport Switcher: 3D Vault Cockpit vs 3D Income & Expense Trends
         item {
-          SpatialBankingCanvas(
-            blocks = blocks,
-            destinations = destinations,
-            transactions = transactions,
-            selectedBlockId = selectedBlockId,
-            selectedDestinationId = selectedDestinationId,
-            spatialGridEnabled = spatialGridEnabled,
-            isSpatialSessionActive = isSpatialSessionActive,
-            onSelectBlock = onSelectBlock,
-            onSelectDestination = onSelectDestination,
-          )
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              FilterChip(
+                selected = !showTrendViewport,
+                onClick = { showTrendViewport = false },
+                label = { Text("3D Vault Cockpit") },
+                modifier = Modifier.testTag("spatial_viewport_mode_vault"),
+              )
+              FilterChip(
+                selected = showTrendViewport,
+                onClick = { showTrendViewport = true },
+                label = { Text("Income & Expense 3D") },
+                modifier = Modifier.testTag("spatial_viewport_mode_trends"),
+              )
+            }
+
+            if (showTrendViewport) {
+              SpatialIncomeExpenseTrendChart3D(
+                transactions = transactions,
+                defaultCurrency = currency,
+                isSpatialSessionActive = isSpatialSessionActive,
+              )
+            } else {
+              SpatialBankingCanvas(
+                blocks = blocks,
+                destinations = destinations,
+                transactions = transactions,
+                selectedBlockId = selectedBlockId,
+                selectedDestinationId = selectedDestinationId,
+                spatialGridEnabled = spatialGridEnabled,
+                isSpatialSessionActive = isSpatialSessionActive,
+                onSelectBlock = onSelectBlock,
+                onSelectDestination = onSelectDestination,
+              )
+            }
+          }
         }
 
         // Selected 3D Block Inspector Banner
