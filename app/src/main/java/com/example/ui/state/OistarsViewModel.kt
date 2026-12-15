@@ -87,6 +87,7 @@ class OistarsViewModel(
         displayName = initialDisplayName,
         email = initialEmail,
       )
+      repository.ensureDefaultIngPayoutDestination()
     }
   }
 

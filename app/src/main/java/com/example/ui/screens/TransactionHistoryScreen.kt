@@ -27,11 +27,13 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -40,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,10 +54,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.BankTransaction
+import com.example.data.model.CurrencyCode
+import com.example.data.model.PayoutDestination
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.model.formatCents
 import com.example.ui.state.UiState
+import com.example.ui.xr.SpatialAnalyticsChart3D
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -62,12 +68,17 @@ import java.util.Locale
 @Composable
 fun TransactionHistoryScreen(
   transactionsState: UiState<List<BankTransaction>>,
+  destinations: List<PayoutDestination> = emptyList(),
+  defaultCurrency: CurrencyCode = CurrencyCode.USD,
+  isSpatialSessionActive: Boolean = false,
   onNewTransaction: () -> Unit,
   onSelectTransaction: (BankTransaction) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var searchQuery by remember { mutableStateOf("") }
   var selectedTypeFilter by remember { mutableStateOf<TransactionType?>(null) }
+  var selectedCategoryFilter by remember { mutableStateOf<String?>(null) }
+  var show3dChart by rememberSaveable { mutableStateOf(true) }
 
   when (transactionsState) {
     is UiState.Loading -> {
@@ -88,9 +99,12 @@ fun TransactionHistoryScreen(
 
     is UiState.Success -> {
       val allTransactions = transactionsState.data
-      val filtered = remember(allTransactions, searchQuery, selectedTypeFilter) {
+      val filtered = remember(allTransactions, searchQuery, selectedTypeFilter, selectedCategoryFilter) {
         allTransactions.filter { tx ->
           val matchesType = selectedTypeFilter == null || tx.txTypeEnum == selectedTypeFilter
+          val catFilter = selectedCategoryFilter
+          val matchesCategory = catFilter == null ||
+            tx.category.trim().ifBlank { tx.txTypeEnum.label }.equals(catFilter, ignoreCase = true)
           val q = searchQuery.trim().lowercase()
           val matchesQuery = q.isEmpty() ||
             tx.title.lowercase().contains(q) ||
@@ -98,7 +112,7 @@ fun TransactionHistoryScreen(
             tx.category.lowercase().contains(q) ||
             (tx.destinationLabel?.lowercase()?.contains(q) == true) ||
             (tx.sourceBlockName?.lowercase()?.contains(q) == true)
-          matchesType && matchesQuery
+          matchesType && matchesCategory && matchesQuery
         }
       }
 
@@ -113,7 +127,7 @@ fun TransactionHistoryScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
               Text(
                 text = "Transaction Ledger",
                 style = MaterialTheme.typography.headlineSmall,
@@ -124,14 +138,42 @@ fun TransactionHistoryScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
-            FilledTonalButton(
-              onClick = onNewTransaction,
-              modifier = Modifier.testTag("new_transaction_button"),
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-              Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text("Record")
+              IconButton(
+                onClick = { show3dChart = !show3dChart },
+                modifier = Modifier.size(48.dp).testTag("toggle_3d_chart_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.ViewInAr,
+                  contentDescription = if (show3dChart) "Hide 3D analytics graph" else "Show 3D analytics graph",
+                  tint = if (show3dChart) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              FilledTonalButton(
+                onClick = onNewTransaction,
+                modifier = Modifier.testTag("new_transaction_button"),
+              ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Record")
+              }
             }
+          }
+        }
+
+        if (show3dChart) {
+          item {
+            SpatialAnalyticsChart3D(
+              transactions = allTransactions,
+              destinations = destinations,
+              defaultCurrency = defaultCurrency,
+              isSpatialSessionActive = isSpatialSessionActive,
+              onSelectCategoryFilter = { category -> selectedCategoryFilter = category },
+              onSelectTransaction = onSelectTransaction,
+            )
           }
         }
 
@@ -152,6 +194,13 @@ fun TransactionHistoryScreen(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
+            if (selectedCategoryFilter != null) {
+              FilterChip(
+                selected = true,
+                onClick = { selectedCategoryFilter = null },
+                label = { Text("Category: $selectedCategoryFilter ×") },
+              )
+            }
             FilterChip(
               selected = selectedTypeFilter == null,
               onClick = { selectedTypeFilter = null },

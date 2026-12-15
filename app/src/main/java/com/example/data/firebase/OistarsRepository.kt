@@ -23,6 +23,8 @@ import com.example.data.model.UserProfile
 import com.example.data.model.VerificationStatus
 import com.example.data.model.generateReferenceCode
 import com.example.data.network.BillingBackendClient
+import com.example.security.AegisDecision
+import com.example.security.AegisSecurityLayer
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -48,6 +50,7 @@ class OistarsRepository(
   private val billingClient: BillingBackendClient? = null,
   private val localCacheDao: LocalCacheDao? = null,
   private val cryptoManager: KeystoreCryptoManager? = null,
+  private val appContext: Context? = null,
 ) {
   constructor(
     context: Context,
@@ -59,6 +62,7 @@ class OistarsRepository(
     billingClient = BillingBackendClient(),
     localCacheDao = OistarsLocalDatabase.getInstance(context.applicationContext).localCacheDao(),
     cryptoManager = KeystoreCryptoManager(),
+    appContext = context.applicationContext,
   )
 
   fun isBackendConfigured(): Boolean = billingClient?.isConfigured() == true
@@ -447,6 +451,57 @@ class OistarsRepository(
     }
   }
 
+  /**
+   * Provisions the ING Bank N.V. SEPA payout destination once per user account using only
+   * masked last-4 digits (`2146`) and routing code (`Route INGBLA2`) so full IBANs are never persisted.
+   */
+  suspend fun ensureDefaultIngPayoutDestination(): Result<Unit> {
+    var docPath = "users/unauthenticated/payout_destinations/$ING_DESTINATION_DOC_ID"
+    return try {
+      val uid = requireUserId()
+      val prefs = appContext?.getSharedPreferences(RAIL_SEED_PREFS, Context.MODE_PRIVATE)
+      val seedKey = "${ING_SEED_PREFIX}$uid"
+      if (prefs?.getBoolean(seedKey, false) == true) {
+        return Result.success(Unit)
+      }
+
+      val collRef = db.collection("users").document(uid).collection("payout_destinations")
+      val docRef = collRef.document(ING_DESTINATION_DOC_ID)
+      docPath = docRef.path
+
+      val existingDocs = collRef.get().await()
+      val alreadyPresent = existingDocs.documents.any { doc ->
+        doc.id == ING_DESTINATION_DOC_ID ||
+          (doc.getString("accountLast4") == "2146" &&
+            doc.getString("institutionName")?.contains("ING", ignoreCase = true) == true)
+      }
+
+      if (!alreadyPresent) {
+        val payload = mapOf(
+          "label" to "ING Bank N.V. SEPA",
+          "institutionName" to "ING Bank N.V.",
+          "railType" to PayoutRailType.SEPA.name,
+          "accountLast4" to "2146",
+          "routingHint" to "Route INGBLA2",
+          "currency" to CurrencyCode.EUR.name,
+          "primaryDefault" to existingDocs.isEmpty,
+          "verificationStatus" to VerificationStatus.VERIFIED.name,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        docRef.set(payload).await()
+      }
+
+      prefs?.edit()?.putBoolean(seedKey, true)?.apply()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, docPath)
+      Result.failure(e)
+    }
+  }
+
   suspend fun setPrimaryPayoutDestination(destinationId: String): Result<Unit> {
     var docPath = "users/unauthenticated/payout_destinations/$destinationId"
     return try {
@@ -569,6 +624,20 @@ class OistarsRepository(
           !SensitiveInputValidator.containsDisallowedSensitiveData(note),
       ) {
         "Sensitive PAN, CVC, IBAN, or secret keys cannot be stored in transaction fields."
+      }
+      val aegisVerdict = AegisSecurityLayer.evaluateTransaction(
+        title = cleanTitle,
+        txType = txType,
+        amountCents = amountCents,
+        sourceBlock = sourceBlock,
+        targetBlock = targetBlock,
+        destination = destination,
+        note = note,
+        recentTransactions = emptyList(),
+        dailyPayoutLimitCents = Long.MAX_VALUE,
+      )
+      require(aegisVerdict.decision != AegisDecision.BLOCK) {
+        aegisVerdict.reasons.firstOrNull() ?: "Transaction blocked by AEGIS security policy."
       }
 
       val idempotencyKey = UUID.randomUUID().toString()
@@ -961,6 +1030,7 @@ class OistarsRepository(
 
       val dest1 = userDoc.collection("payout_destinations").document()
       val dest2 = userDoc.collection("payout_destinations").document()
+      val dest3 = userDoc.collection("payout_destinations").document(ING_DESTINATION_DOC_ID)
       batch.set(
         dest1,
         mapOf(
@@ -985,6 +1055,21 @@ class OistarsRepository(
           "accountLast4" to "9104",
           "routingHint" to "•••• 8812",
           "currency" to CurrencyCode.USD.name,
+          "primaryDefault" to false,
+          "verificationStatus" to VerificationStatus.VERIFIED.name,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      )
+      batch.set(
+        dest3,
+        mapOf(
+          "label" to "ING Bank N.V. SEPA",
+          "institutionName" to "ING Bank N.V.",
+          "railType" to PayoutRailType.SEPA.name,
+          "accountLast4" to "2146",
+          "routingHint" to "Route INGBLA2",
+          "currency" to CurrencyCode.EUR.name,
           "primaryDefault" to false,
           "verificationStatus" to VerificationStatus.VERIFIED.name,
           "createdAt" to FieldValue.serverTimestamp(),
@@ -1042,4 +1127,10 @@ class OistarsRepository(
   }
 
   fun Timestamp?.fallbackDateMillis(): Long = this?.toDate()?.time ?: System.currentTimeMillis()
+
+  private companion object {
+    const val ING_DESTINATION_DOC_ID = "ing_bank_nv_2146"
+    const val RAIL_SEED_PREFS = "oistars_rail_seeds"
+    const val ING_SEED_PREFIX = "ing_nv_2146_seeded_"
+  }
 }

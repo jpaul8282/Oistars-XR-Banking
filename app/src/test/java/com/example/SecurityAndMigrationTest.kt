@@ -15,8 +15,18 @@ import com.example.data.local.AvatarStorageManager
 import com.example.data.local.KeystoreCryptoManager
 import com.example.data.local.OistarsLocalDatabase
 import com.example.data.local.SecretKeyProvider
+import com.example.data.model.BankTransaction
+import com.example.data.model.BankingBlock
+import com.example.data.model.BlockStatus
+import com.example.data.model.PayoutDestination
 import com.example.data.model.SensitiveInputValidator
+import com.example.data.model.TransactionStatus
+import com.example.data.model.TransactionType
+import com.example.data.model.VerificationStatus
 import com.example.data.network.BillingBackendClient
+import com.example.security.AegisDecision
+import com.example.security.AegisSecurityLayer
+import com.google.firebase.Timestamp
 import kotlinx.coroutines.runBlocking
 import okhttp3.logging.HttpLoggingInterceptor
 import org.junit.Assert.assertEquals
@@ -172,5 +182,220 @@ class SecurityAndMigrationTest {
         scaled.recycle()
       }
     }
+  }
+
+  @Test
+  fun `aegis security layer blocks DLP leaks script payloads locked blocks and daily cap breaches`() {
+    val activeBlock = BankingBlock(id = "blk_1", blockName = "Operating", status = BlockStatus.ACTIVE.name)
+    val lockedBlock = BankingBlock(id = "blk_locked", blockName = "Escrow", status = BlockStatus.LOCKED.name)
+    val verifiedDest = PayoutDestination(
+      id = "dst_1",
+      label = "Chase Treasury",
+      verificationStatus = VerificationStatus.VERIFIED.name,
+    )
+
+    val panBlocked = AegisSecurityLayer.evaluateTransaction(
+      title = "Payout to 4111 2222 3333 4444",
+      txType = TransactionType.PAYOUT,
+      amountCents = 5_000L,
+      sourceBlock = activeBlock,
+      targetBlock = null,
+      destination = verifiedDest,
+      note = null,
+      recentTransactions = emptyList(),
+      dailyPayoutLimitCents = 250_000L,
+    )
+    assertEquals(AegisDecision.BLOCK, panBlocked.decision)
+    assertTrue(panBlocked.riskScore >= 95)
+
+    val secretBlocked = AegisSecurityLayer.evaluateTransaction(
+      title = "Vendor Settlement",
+      txType = TransactionType.PAYOUT,
+      amountCents = 5_000L,
+      sourceBlock = activeBlock,
+      targetBlock = null,
+      destination = verifiedDest,
+      note = "token=sk_live_51N9xTestSecretKey999",
+      recentTransactions = emptyList(),
+      dailyPayoutLimitCents = 250_000L,
+    )
+    assertEquals(AegisDecision.BLOCK, secretBlocked.decision)
+
+    val xssBlocked = AegisSecurityLayer.evaluateTransaction(
+      title = "<script>alert(1)</script>",
+      txType = TransactionType.DEPOSIT,
+      amountCents = 5_000L,
+      sourceBlock = activeBlock,
+      targetBlock = null,
+      destination = null,
+      note = null,
+      recentTransactions = emptyList(),
+      dailyPayoutLimitCents = 250_000L,
+    )
+    assertEquals(AegisDecision.BLOCK, xssBlocked.decision)
+
+    val lockedBlocked = AegisSecurityLayer.evaluateTransaction(
+      title = "Locked Outflow",
+      txType = TransactionType.PAYOUT,
+      amountCents = 5_000L,
+      sourceBlock = lockedBlock,
+      targetBlock = null,
+      destination = verifiedDest,
+      note = null,
+      recentTransactions = emptyList(),
+      dailyPayoutLimitCents = 250_000L,
+    )
+    assertEquals(AegisDecision.BLOCK, lockedBlocked.decision)
+
+    val nowMs = 1_734_000_000_000L
+    val capBlocked = AegisSecurityLayer.evaluateTransaction(
+      title = "Cap Exceeding Payout",
+      txType = TransactionType.PAYOUT,
+      amountCents = 60_000L,
+      sourceBlock = activeBlock,
+      targetBlock = null,
+      destination = verifiedDest,
+      note = null,
+      recentTransactions = listOf(
+        BankTransaction(
+          id = "tx_prev",
+          txType = TransactionType.PAYOUT.name,
+          amountCents = 200_000L,
+          status = TransactionStatus.COMPLETED.name,
+          createdAt = Timestamp(nowMs / 1000L - 60L, 0),
+        ),
+      ),
+      dailyPayoutLimitCents = 250_000L,
+      nowEpochMs = nowMs,
+    )
+    assertEquals(AegisDecision.BLOCK, capBlocked.decision)
+  }
+
+  @Test
+  fun `aegis challenges velocity bursts and high-cap payouts while allowing clean deposits`() {
+    val activeBlock = BankingBlock(id = "blk_1", blockName = "Operating", status = BlockStatus.ACTIVE.name)
+    val verifiedDest = PayoutDestination(
+      id = "dst_1",
+      label = "Chase Treasury",
+      verificationStatus = VerificationStatus.VERIFIED.name,
+    )
+    val nowMs = 1_734_000_000_000L
+
+    val burstTxs = (1..3).map { idx ->
+      BankTransaction(
+        id = "burst_$idx",
+        txType = TransactionType.PAYOUT.name,
+        amountCents = 1_000L,
+        status = TransactionStatus.COMPLETED.name,
+        createdAt = Timestamp(nowMs / 1000L - (idx * 30L), 0),
+      )
+    }
+    val burstVerdict = AegisSecurityLayer.evaluateTransaction(
+      title = "Rapid Supplier Run",
+      txType = TransactionType.PAYOUT,
+      amountCents = 5_000L,
+      sourceBlock = activeBlock,
+      targetBlock = null,
+      destination = verifiedDest,
+      note = null,
+      recentTransactions = burstTxs,
+      dailyPayoutLimitCents = 1_000_000L,
+      nowEpochMs = nowMs,
+    )
+    assertEquals(AegisDecision.CHALLENGE, burstVerdict.decision)
+    assertTrue(burstVerdict.reasons.any { it.contains("Velocity spike") })
+
+    val highCapVerdict = AegisSecurityLayer.evaluateTransaction(
+      title = "Large Treasury Draw",
+      txType = TransactionType.PAYOUT,
+      amountCents = 80_000L,
+      sourceBlock = activeBlock,
+      targetBlock = null,
+      destination = verifiedDest,
+      note = null,
+      recentTransactions = emptyList(),
+      dailyPayoutLimitCents = 100_000L,
+      nowEpochMs = nowMs,
+    )
+    assertEquals(AegisDecision.CHALLENGE, highCapVerdict.decision)
+    assertTrue(highCapVerdict.reasons.any { it.contains("75%") })
+
+    val cleanDeposit = AegisSecurityLayer.evaluateTransaction(
+      title = "Stripe Settlement Inflow",
+      txType = TransactionType.DEPOSIT,
+      amountCents = 50_000L,
+      sourceBlock = activeBlock,
+      targetBlock = null,
+      destination = null,
+      note = "Monthly SaaS clearing",
+      recentTransactions = emptyList(),
+      dailyPayoutLimitCents = 100_000L,
+      nowEpochMs = nowMs,
+    )
+    assertEquals(AegisDecision.ALLOW, cleanDeposit.decision)
+  }
+
+  @Test
+  fun `aegis recordVerdict maintains hash-chained audit trail and posture scores 5 checks`() {
+    AegisSecurityLayer.clearEvents()
+    val first = AegisSecurityLayer.recordVerdict(
+      actionType = TransactionType.DEPOSIT.name,
+      verdict = com.example.security.AegisVerdict(AegisDecision.ALLOW, 5, listOf("Clean")),
+      summary = "Deposit #1",
+      timestampMs = 1_734_000_000_000L,
+    )
+    val second = AegisSecurityLayer.recordVerdict(
+      actionType = TransactionType.PAYOUT.name,
+      verdict = com.example.security.AegisVerdict(AegisDecision.CHALLENGE, 40, listOf("Step-up")),
+      summary = "Payout #2",
+      timestampMs = 1_734_000_001_000L,
+    )
+    assertEquals(64, first.chainHash.length)
+    assertEquals(64, second.chainHash.length)
+    assertNotEquals(first.chainHash, second.chainHash)
+    assertEquals(2, AegisSecurityLayer.events.value.size)
+
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val posture = AegisSecurityLayer.assessDeviceIntegrity(
+      context = context,
+      biometricGateEnabled = true,
+      isBackendConfigured = true,
+      isCertificatePinningActive = true,
+    )
+    assertEquals(5, posture.checks.size)
+    assertTrue(posture.score in 0..100)
+    assertTrue(posture.checks.first { it.name == "Cloud Backup Isolation" }.passed)
+    assertTrue(posture.checks.first { it.name == "Gateway Transport Pinning" }.passed)
+  }
+
+  @Test
+  fun `masked ING Bank NV SEPA destination passes DLP and AEGIS while raw IBAN is blocked`() {
+    val ingDest = PayoutDestination(
+      id = "ing_bank_nv_2146",
+      label = "ING Bank N.V. SEPA",
+      institutionName = "ING Bank N.V.",
+      railType = "SEPA",
+      accountLast4 = "2146",
+      routingHint = "Route INGBLA2",
+      currency = "EUR",
+      verificationStatus = VerificationStatus.VERIFIED.name,
+    )
+    assertFalse(SensitiveInputValidator.containsDisallowedSensitiveData(ingDest.label))
+    assertFalse(SensitiveInputValidator.containsDisallowedSensitiveData(ingDest.institutionName))
+    assertFalse(SensitiveInputValidator.containsDisallowedSensitiveData(ingDest.routingHint))
+
+    val activeBlock = BankingBlock(id = "blk_1", blockName = "Operating", status = BlockStatus.ACTIVE.name)
+    val verdict = AegisSecurityLayer.evaluateTransaction(
+      title = "ING Supplier Settlement",
+      txType = TransactionType.PAYOUT,
+      amountCents = 25_000L,
+      sourceBlock = activeBlock,
+      targetBlock = null,
+      destination = ingDest,
+      note = "SEPA clearing",
+      recentTransactions = emptyList(),
+      dailyPayoutLimitCents = 2_500_000L,
+    )
+    assertNotEquals(AegisDecision.BLOCK, verdict.decision)
   }
 }

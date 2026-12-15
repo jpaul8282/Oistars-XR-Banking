@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -68,6 +69,8 @@ import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.model.UserProfile
 import com.example.data.model.formatCents
+import com.example.security.AegisPosture
+import com.example.security.AegisPostureLevel
 import com.example.ui.state.UiState
 import com.example.ui.xr.SpatialBankingCanvas
 
@@ -80,6 +83,7 @@ fun SpatialVaultScreen(
   selectedBlockId: String?,
   selectedDestinationId: String? = null,
   isSpatialSessionActive: Boolean,
+  aegisPosture: AegisPosture? = null,
   onSelectBlock: (String?) -> Unit,
   onSelectDestination: (String?) -> Unit = {},
   onOpenCreateBlock: () -> Unit,
@@ -184,17 +188,58 @@ fun SpatialVaultScreen(
                     text = profile?.businessEntity?.takeIf { it.isNotBlank() } ?: "Oistars Spatial Treasury",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                   )
-                  Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                  Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                   ) {
-                    Text(
-                      text = "${blocks.size} BLOCKS • ${destinations.size} RAILS",
-                      style = MaterialTheme.typography.labelSmall,
-                      color = MaterialTheme.colorScheme.onPrimaryContainer,
-                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
+                    if (aegisPosture != null) {
+                      val (pillBg, pillFg) = when (aegisPosture.level) {
+                        AegisPostureLevel.FORTRESS ->
+                          MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+                        AegisPostureLevel.GUARDED ->
+                          MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+                        AegisPostureLevel.ELEVATED_RISK ->
+                          MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+                      }
+                      Surface(
+                        shape = CircleShape,
+                        color = pillBg,
+                        modifier = Modifier.testTag("aegis_vault_pill"),
+                      ) {
+                        Row(
+                          modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                          verticalAlignment = Alignment.CenterVertically,
+                          horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                          Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = "AEGIS posture score",
+                            tint = pillFg,
+                            modifier = Modifier.size(12.dp),
+                          )
+                          Text(
+                            text = "AEGIS ${aegisPosture.score}/100",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = pillFg,
+                          )
+                        }
+                      }
+                    }
+                    Surface(
+                      shape = CircleShape,
+                      color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                      Text(
+                        text = "${blocks.size} BLOCKS • ${destinations.size} RAILS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                      )
+                    }
                   }
                 }
 

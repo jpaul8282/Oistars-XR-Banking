@@ -283,3 +283,70 @@ test("verifies Stripe webhook signature and reconciles payout state", async () =
   });
   assert.equal(badRes.statusCode, 400);
 });
+
+test("AEGIS backend guard blocks secret/PAN leaks and throttles payout bursts", async () => {
+  const store = createInMemoryBillingStore({ defaultDailyLimitCents: 10_000_000 });
+  const mockFetch = async (targetUrl) => {
+    const path = new URL(targetUrl).pathname;
+    if (path === "/v1/payouts") {
+      return new Response(
+        JSON.stringify({ id: "po_burst", amount: 1000, currency: "usd", status: "pending" }),
+        { status: 200 },
+      );
+    }
+    return new Response(JSON.stringify({ id: "pi_1", client_secret: "cs_1", amount: 1000, currency: "usd", status: "requires_payment_method" }), { status: 200 });
+  };
+  const stripeClient = createStripeClient({ secretKey: "sk_test_only", webhookSecret: "whsec_1", fetchImpl: mockFetch });
+  const app = createBillingApp({
+    verifyIdToken: async (h) => (h === "Bearer token_alice" ? { uid: "alice_1" } : (() => { throw new AuthError("unauth"); })()),
+    stripeClient,
+    store,
+    publishableKey: "pk_test_only",
+    maxSinglePayoutCents: 60_000,
+  });
+  await store.registerDestination("alice_1", "dest_alice_1", { label: "Alice Chase" });
+
+  // DLP blocks Stripe secret key inside description
+  const leakAttempt = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/payment-intents",
+    headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_aegis_leak" },
+    body: JSON.stringify({
+      amountCents: 2500,
+      currency: "USD",
+      description: "Key sk_live_51N9xSecretTest999",
+    }),
+  });
+  assert.equal(leakAttempt.statusCode, 400);
+  assert.ok(leakAttempt.json.error.includes("AEGIS"));
+
+  // Velocity throttling triggers 429 on 7th rapid payout within 5 minutes
+  for (let i = 1; i <= 6; i += 1) {
+    const res = await invokeApp(app, {
+      method: "POST",
+      url: "/api/v1/payouts",
+      headers: { Authorization: "Bearer token_alice", "Idempotency-Key": `idem_burst_${i}` },
+      body: JSON.stringify({
+        amountCents: 1000,
+        currency: "USD",
+        destinationId: "dest_alice_1",
+        description: `Burst payout #${i}`,
+      }),
+    });
+    assert.equal(res.statusCode, 201);
+  }
+
+  const throttled = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/payouts",
+    headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_burst_7" },
+    body: JSON.stringify({
+      amountCents: 1000,
+      currency: "USD",
+      destinationId: "dest_alice_1",
+      description: "Burst payout #7",
+    }),
+  });
+  assert.equal(throttled.statusCode, 429);
+  assert.ok(throttled.json.error.includes("AEGIS"));
+});

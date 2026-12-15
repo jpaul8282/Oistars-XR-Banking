@@ -366,12 +366,13 @@ fun PayoutDestinationDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           OutlinedTextField(
             value = last4,
-            onValueChange = {
-              last4 = it.filter { ch -> ch.isLetterOrDigit() }.take(4)
+            onValueChange = { raw ->
+              val alphanumeric = raw.filter { ch -> ch.isLetterOrDigit() }.uppercase()
+              last4 = if (alphanumeric.length > 5) alphanumeric.takeLast(4) else alphanumeric.take(4)
               errorText = null
             },
             label = { Text("Last 4") },
-            placeholder = { Text("4829") },
+            placeholder = { Text("2146") },
             singleLine = true,
             modifier = Modifier.weight(1f).testTag("destination_last4_input"),
           )
@@ -379,9 +380,9 @@ fun PayoutDestinationDialog(
             value = routingHint,
             onValueChange = { routingHint = it.take(32) },
             label = { Text("Routing Hint") },
-            placeholder = { Text("•••• 0210") },
+            placeholder = { Text("Route INGBLA2") },
             singleLine = true,
-            modifier = Modifier.weight(1.4f),
+            modifier = Modifier.weight(1.4f).testTag("destination_routing_input"),
           )
         }
 

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -76,6 +77,10 @@ import com.example.data.model.CurrencyCode
 import com.example.data.model.SpatialModePreference
 import com.example.data.model.UserProfile
 import com.example.data.model.formatCents
+import com.example.security.AegisDecision
+import com.example.security.AegisPosture
+import com.example.security.AegisPostureLevel
+import com.example.security.AegisSecurityEvent
 import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.launch
 import kotlin.math.roundToLong
@@ -88,6 +93,8 @@ fun ProfileSettingsScreen(
   isContent3dEnabled: Boolean,
   isBackendConfigured: Boolean = false,
   isCertificatePinningActive: Boolean = false,
+  aegisPosture: AegisPosture? = null,
+  aegisEvents: List<AegisSecurityEvent> = emptyList(),
   onSyncRemoteBalance: () -> Unit = {},
   onAvatarStatusMessage: (String) -> Unit = {},
   onSaveProfile: (
@@ -329,6 +336,15 @@ fun ProfileSettingsScreen(
               icon = Icons.Rounded.Shield,
               accent = MaterialTheme.colorScheme.primary,
             )
+            SfStatusBadge(
+              code = "SF-AEGIS",
+              label = if (aegisPosture != null) "${aegisPosture.score}/100" else "Shield Active",
+              icon = Icons.Rounded.VerifiedUser,
+              accent = when (aegisPosture?.level) {
+                AegisPostureLevel.ELEVATED_RISK -> MaterialTheme.colorScheme.error
+                else -> MaterialTheme.colorScheme.tertiary
+              },
+            )
           }
         }
       }
@@ -512,6 +528,131 @@ fun ProfileSettingsScreen(
               Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(modifier = Modifier.width(8.dp))
               Text("Sync Gateway Balance")
+            }
+          }
+        }
+      }
+    }
+
+    // AEGIS Runtime Security Shield & Audit Chain
+    if (aegisPosture != null) {
+      item {
+        val postureAccent = when (aegisPosture.level) {
+          AegisPostureLevel.FORTRESS -> MaterialTheme.colorScheme.tertiary
+          AegisPostureLevel.GUARDED -> MaterialTheme.colorScheme.primary
+          AegisPostureLevel.ELEVATED_RISK -> MaterialTheme.colorScheme.error
+        }
+        Surface(
+          shape = MaterialTheme.shapes.large,
+          color = MaterialTheme.colorScheme.surfaceContainer,
+          border = BorderStroke(1.dp, postureAccent.copy(alpha = 0.45f)),
+          modifier = Modifier.fillMaxWidth().testTag("aegis_security_card"),
+        ) {
+          Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Icon(Icons.Rounded.Shield, contentDescription = null, tint = postureAccent)
+                Text("AEGIS Security Shield", style = MaterialTheme.typography.titleLarge)
+              }
+              Surface(
+                shape = CircleShape,
+                color = postureAccent.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, postureAccent.copy(alpha = 0.45f)),
+              ) {
+                Text(
+                  text = "${aegisPosture.level.label} · ${aegisPosture.score}/100",
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = postureAccent,
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+              }
+            }
+
+            aegisPosture.checks.forEach { check ->
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Icon(
+                  imageVector = if (check.passed) Icons.Rounded.Check else Icons.Rounded.WarningAmber,
+                  contentDescription = if (check.passed) "Passed" else "Attention required",
+                  tint = if (check.passed) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
+                  modifier = Modifier.size(16.dp).padding(top = 2.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(check.name, style = MaterialTheme.typography.labelLarge)
+                  Text(
+                    text = check.detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+            }
+
+            if (aegisEvents.isNotEmpty()) {
+              Text(
+                text = "Tamper-Evident Audit Chain (Latest ${aegisEvents.take(3).size})",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+              )
+              aegisEvents.take(3).forEach { event ->
+                val eventColor = when (event.decision) {
+                  AegisDecision.ALLOW -> MaterialTheme.colorScheme.tertiary
+                  AegisDecision.CHALLENGE -> MaterialTheme.colorScheme.secondary
+                  AegisDecision.BLOCK -> MaterialTheme.colorScheme.error
+                }
+                Surface(
+                  shape = MaterialTheme.shapes.medium,
+                  color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                  ) {
+                    Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Text(
+                        text = "${event.actionType} · ${event.decision.label}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = eventColor,
+                        fontWeight = FontWeight.SemiBold,
+                      )
+                      Text(
+                        text = "Risk ${event.riskScore}/100",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                    }
+                    Text(
+                      text = event.summary,
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                      text = "Chain SHA-256: ${event.chainHash.take(12)}...",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                }
+              }
             }
           }
         }

@@ -93,6 +93,8 @@ import com.example.data.model.CurrencyCode
 import com.example.data.model.PayoutDestination
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
+import com.example.security.AegisDecision
+import com.example.security.AegisSecurityLayer
 import com.example.ui.screens.BlockEditorDialog
 import com.example.ui.screens.ExecuteTransactionDialog
 import com.example.ui.screens.PayoutDestinationDialog
@@ -240,6 +242,21 @@ private fun OistarsAuthenticatedShell(
   val isSpatialUiEnabled = spatialCaps.isSpatialUiEnabled
   val isContent3dEnabled = spatialCaps.isContent3dEnabled
 
+  val aegisPosture = remember(
+    context,
+    biometricGateRequired,
+    viewModel.isBackendConfigured,
+    viewModel.isCertificatePinningActive,
+  ) {
+    AegisSecurityLayer.assessDeviceIntegrity(
+      context = context,
+      biometricGateEnabled = biometricGateRequired,
+      isBackendConfigured = viewModel.isBackendConfigured,
+      isCertificatePinningActive = viewModel.isCertificatePinningActive,
+    )
+  }
+  val aegisEvents by AegisSecurityLayer.events.collectAsStateWithLifecycle()
+
   val activeScreenContent: @Composable (Modifier) -> Unit = { contentModifier ->
     when (selectedSection) {
       AppSection.SPATIAL_VAULT -> SpatialVaultScreen(
@@ -250,6 +267,7 @@ private fun OistarsAuthenticatedShell(
         selectedBlockId = selectedBlockId,
         selectedDestinationId = selectedDestinationId,
         isSpatialSessionActive = isSpatialUiEnabled,
+        aegisPosture = aegisPosture,
         onSelectBlock = viewModel::selectBlock,
         onSelectDestination = { destId -> selectedDestinationId = destId },
         onOpenCreateBlock = {
@@ -297,6 +315,9 @@ private fun OistarsAuthenticatedShell(
 
       AppSection.LEDGER -> TransactionHistoryScreen(
         transactionsState = transactionsState,
+        destinations = destinations,
+        defaultCurrency = defaultCurrency,
+        isSpatialSessionActive = isSpatialUiEnabled,
         onNewTransaction = {
           initialTxType = TransactionType.PAYOUT
           showTxDialog = true
@@ -312,6 +333,8 @@ private fun OistarsAuthenticatedShell(
         isContent3dEnabled = isContent3dEnabled,
         isBackendConfigured = viewModel.isBackendConfigured,
         isCertificatePinningActive = viewModel.isCertificatePinningActive,
+        aegisPosture = aegisPosture,
+        aegisEvents = aegisEvents,
         onSyncRemoteBalance = viewModel::syncRemoteBalance,
         onAvatarStatusMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
         onSaveProfile = { displayName, email, entity, currency, mode, grid, bioGate, alerts, autoApprove, limitCents ->
@@ -468,14 +491,17 @@ private fun OistarsAuthenticatedShell(
             .movable()
             .resizable(),
         ) {
-          // Supporting XR Pane: Live Transaction Ledger Feed alongside Spatial Vault
+          // Supporting XR Pane: Live 3D Spatial Graph & Transaction Ledger alongside Spatial Vault
           Scaffold(
             topBar = {
-              TopAppBar(title = { Text("Live Activity & Rails") })
+              TopAppBar(title = { Text("3D Telemetry & Ledger") })
             },
           ) { innerPadding ->
             TransactionHistoryScreen(
               transactionsState = transactionsState,
+              destinations = destinations,
+              defaultCurrency = defaultCurrency,
+              isSpatialSessionActive = isSpatialUiEnabled,
               onNewTransaction = {
                 initialTxType = TransactionType.PAYOUT
                 showTxDialog = true
@@ -691,6 +717,23 @@ private fun OistarsAuthenticatedShell(
       defaultCurrency = defaultCurrency,
       onDismiss = { showTxDialog = false },
       onExecute = { title, txType, cents, curr, src, dstBlock, destRail, cat, note, status ->
+        val verdict = AegisSecurityLayer.evaluateTransaction(
+          title = title,
+          txType = txType,
+          amountCents = cents,
+          sourceBlock = src,
+          targetBlock = dstBlock,
+          destination = destRail,
+          note = note,
+          recentTransactions = transactions,
+          dailyPayoutLimitCents = profile?.dailyPayoutLimitCents ?: 2_500_000L,
+        )
+        AegisSecurityLayer.recordVerdict(
+          actionType = txType.name,
+          verdict = verdict,
+          summary = "$title (${verdict.riskScore}/100)",
+        )
+
         val executeCall = {
           viewModel.executeTransaction(
             title = title,
@@ -705,14 +748,22 @@ private fun OistarsAuthenticatedShell(
             status = status,
           )
         }
-        if (txType == TransactionType.PAYOUT || txType == TransactionType.BILLING_SETTLEMENT) {
-          runWithBiometricGuard(
-            title = "Authorize ${txType.label}",
-            subtitle = "Confirm biometric identity to authorize outgoing settlement",
-            action = executeCall,
-          )
-        } else {
-          executeCall()
+        when (verdict.decision) {
+          AegisDecision.BLOCK -> {
+            scope.launch {
+              snackbarHostState.showSnackbar(
+                "AEGIS blocked transaction: ${verdict.reasons.firstOrNull() ?: "Security policy triggered"}",
+              )
+            }
+          }
+          AegisDecision.CHALLENGE -> {
+            runWithBiometricGuard(
+              title = "AEGIS Step-Up · Risk ${verdict.riskScore}/100",
+              subtitle = verdict.reasons.firstOrNull() ?: "Verify biometric identity to authorize",
+              action = executeCall,
+            )
+          }
+          AegisDecision.ALLOW -> executeCall()
         }
       },
     )

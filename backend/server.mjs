@@ -1,5 +1,6 @@
 import http from "node:http";
 import { pathToFileURL } from "node:url";
+import { AegisGuardError, createAegisBackendGuard } from "./aegisGuard.mjs";
 import { AuthError, createFirebaseTokenVerifier } from "./authVerifier.mjs";
 import { createInMemoryBillingStore } from "./store.mjs";
 import { createStripeClient, StripeGatewayError } from "./stripeClient.mjs";
@@ -83,6 +84,7 @@ export function createBillingApp({
   verifyIdToken,
   stripeClient,
   store,
+  aegisGuard = createAegisBackendGuard(),
   publishableKey = "",
   defaultConnectedAccountId = null,
   maxSinglePayoutCents = 2_500_000,
@@ -149,6 +151,7 @@ export function createBillingApp({
       const connectedAccountId = (await store.getConnectedAccountId(uid)) || defaultConnectedAccountId;
 
       if (method === "GET" && pathname === "/api/v1/billing/config") {
+        aegisGuard.inspectRequest({ uid, action: "READ_CONFIG" });
         return jsonResponse(
           res,
           200,
@@ -156,12 +159,14 @@ export function createBillingApp({
             publishableKey: publishableKey || null,
             configured: Boolean(publishableKey),
             maxSinglePayoutCents,
+            aegisProtected: true,
           },
           corsHeaders,
         );
       }
 
       if (method === "GET" && pathname === "/api/v1/balance") {
+        aegisGuard.inspectRequest({ uid, action: "READ_BALANCE" });
         const balance = await stripeClient.getBalance({ stripeAccount: connectedAccountId });
         await store.appendAuditLog({
           uid,
@@ -181,6 +186,7 @@ export function createBillingApp({
         }
 
         const body = parseJsonBody(await readRequestBody(req));
+        aegisGuard.inspectRequest({ uid, action: "CREATE_PAYMENT_INTENT", body });
         const amountCents = validateAmountCents(body.amountCents, 10_000_000);
         const currency = validateCurrency(body.currency);
         const description = typeof body.description === "string" ? body.description.trim().slice(0, 120) : "";
@@ -222,6 +228,7 @@ export function createBillingApp({
         }
 
         const body = parseJsonBody(await readRequestBody(req));
+        const aegisCheck = aegisGuard.inspectRequest({ uid, action: "CREATE_PAYOUT", body });
         const amountCents = validateAmountCents(body.amountCents, maxSinglePayoutCents);
         const currency = validateCurrency(body.currency);
         const destinationId = typeof body.destinationId === "string" ? body.destinationId.trim() : "";
@@ -236,6 +243,13 @@ export function createBillingApp({
 
         const dailyLimit = await store.getUserDailyLimitCents(uid);
         const spentToday = await store.getDailySpentCents(uid);
+        const aegisRisk = aegisGuard.scoreFinancialAction({
+          amountCents,
+          dailyLimitCents: dailyLimit,
+          spentTodayCents: spentToday,
+          recentPayoutCount: aegisCheck.recentPayoutCount,
+        });
+
         if (spentToday + amountCents > dailyLimit) {
           await store.appendAuditLog({
             uid,
@@ -243,7 +257,7 @@ export function createBillingApp({
             resourceType: "payout",
             resourceId: destinationId,
             status: "rejected",
-            metadata: { amountCents, spentToday, dailyLimit, idempotencyKey },
+            metadata: { amountCents, spentToday, dailyLimit, idempotencyKey, aegisRisk },
           });
           throw new HttpRequestError("Daily payout authorization limit exceeded.", 403);
         }
@@ -276,6 +290,7 @@ export function createBillingApp({
           currency: payout.currency,
           status: payout.status,
           idempotencyKey,
+          aegisRiskScore: aegisRisk.riskScore,
         };
         await store.saveIdempotentResponse(uid, "create_payout", idempotencyKey, responsePayload);
         await store.appendAuditLog({
@@ -284,7 +299,7 @@ export function createBillingApp({
           resourceType: "payout",
           resourceId: payout.id,
           status: payout.status,
-          metadata: { amountCents, currency, destinationId, idempotencyKey },
+          metadata: { amountCents, currency, destinationId, idempotencyKey, aegisRisk },
         });
         return jsonResponse(res, 201, responsePayload, corsHeaders);
       }
@@ -347,7 +362,12 @@ export function createBillingApp({
 
       return jsonResponse(res, 404, { error: "Endpoint not found." }, corsHeaders);
     } catch (err) {
-      if (err instanceof AuthError || err instanceof HttpRequestError || err instanceof StripeGatewayError) {
+      if (
+        err instanceof AuthError ||
+        err instanceof HttpRequestError ||
+        err instanceof StripeGatewayError ||
+        err instanceof AegisGuardError
+      ) {
         return jsonResponse(res, err.statusCode, { error: err.message }, corsHeaders);
       }
       return jsonResponse(res, 500, { error: "Internal billing gateway error." }, corsHeaders);

@@ -4,6 +4,7 @@
 [![SF-BIO Biometric](https://img.shields.io/badge/SF--BIO-BiometricPrompt%20Strong-10B981?style=for-the-badge&logo=materialdesignicons&logoColor=white)](#sf-badges--documentation)
 [![SF-AES Encrypted Cache](https://img.shields.io/badge/SF--AES-Keystore%20AES--256--GCM-F59E0B?style=for-the-badge&logo=letsencrypt&logoColor=white)](#sf-badges--documentation)
 [![SF-TLS Pinned Gateway](https://img.shields.io/badge/SF--TLS-Cert%20Pinned%20HTTPS-8B5CF6?style=for-the-badge&logo=cloudflare&logoColor=white)](#sf-badges--documentation)
+[![SF-AEGIS Shield](https://img.shields.io/badge/SF--AEGIS-Security%20Shield-F43F5E?style=for-the-badge&logo=shield&logoColor=white)](#aegis-security-layer)
 [![SF-R8 Shrunk Release](https://img.shields.io/badge/SF--R8-Minify%20%26%20Shrink-38BDF8?style=for-the-badge&logo=gradle&logoColor=white)](#proguard-rules--documentation)
 
 **Oistars XR** (`com.aistudio.oistarsxr.qxvkmt`) is a Jetpack Compose, Material Design 3, and Android XR / OpenXR spatial treasury and payout management application. It brings modular banking blocks, orbital payout destinations, real-time transaction telemetry beams, `BiometricPrompt` hardware security, encrypted offline caching, and an authenticated Stripe billing gateway into an adaptive 2D + 3D spatial workspace.
@@ -15,11 +16,12 @@
 1. [Google Play Store Content & Images](#google-play-store-content--images)
 2. [Users Manual](#users-manual)
 3. [SF Badges & Documentation](#sf-badges--documentation)
-4. [Symbols & Iconography Guide](#symbols--iconography-guide)
-5. [ProGuard / R8 Rules & Documentation](#proguard--r8-rules--documentation)
-6. [Account Settings & Profile Avatar Upload](#account-settings--profile-avatar-upload)
-7. [Client Library & API Reference](#client-library--api-reference)
-8. [Build, Test & Security Verification](#build-test--security-verification)
+4. [AEGIS Security Layer](#aegis-security-layer)
+5. [Symbols & Iconography Guide](#symbols--iconography-guide)
+6. [ProGuard / R8 Rules & Documentation](#proguard--r8-rules--documentation)
+7. [Account Settings & Profile Avatar Upload](#account-settings--profile-avatar-upload)
+8. [Client Library & API Reference](#client-library--api-reference)
+9. [Build, Test & Security Verification](#build-test--security-verification)
 
 ---
 
@@ -100,7 +102,26 @@
 | **`SF-BIO`** | `Bio Active` / `Device Lock` | `BiometricAuthManager.checkCapability(context)` + `profile.biometricGateEnabled` | Confirms hardware-backed `BIOMETRIC_STRONG` / `DEVICE_CREDENTIAL` protection on vault open and sensitive actions. |
 | **`SF-AES`** | `AES-256-GCM` | `KeystoreCryptoManager` + `OistarsLocalDatabase` (Room v2) | Local payout audit receipts cached in Room are encrypted with a non-exportable 256-bit AES-GCM key in `AndroidKeyStore`. |
 | **`SF-TLS`** | `Pinned TLS` / `HTTPS 1.3` | `BillingBackendClient.isCertificatePinningActive()` | Indicates TLS 1.3 enforcement (`cleartextTrafficPermitted="false"` in release) and active SHA-256 `CertificatePinner` rotation pins. |
+| **`SF-AEGIS`** | `90–100/100` (`FORTRESS` / `GUARDED`) | `AegisSecurityLayer.assessDeviceIntegrity(...)` | Live AEGIS security posture score across biometric hardware lock, `allowBackup=false`, DLP shielding, Keystore AES-GCM, and TLS pinning. |
 | **`SF-R8`** | `Minify & Shrink` | `app/build.gradle.kts` (`release` buildType) | Verifies R8 code shrinking, resource shrinking, and release `Log.v`/`Log.d` removal. |
+
+---
+
+## AEGIS Security Layer
+
+**AEGIS** (Adaptive Executive Guard & Intelligence Security) provides deterministic, defense-in-depth runtime protection across both the Android client and the Node.js Stripe billing gateway without collecting PII or transmitting sensitive payloads:
+
+### 1. Client-Side Shield (`app/src/main/java/com/example/security/AegisSecurityLayer.kt`)
+- **Device Integrity Posture (`assessDeviceIntegrity`)**: Continuously scores (`0–100`, `AEGIS FORTRESS` / `GUARDED` / `ELEVATED`) across five controls: Biometric Hardware Gate, Cloud Backup Isolation (`allowBackup=false`), DLP & Credential Shield, Hardware Keystore AES-256-GCM, and Gateway Transport Pinning. Surfaced live as an `AEGIS xx/100` pill in the Spatial Vault hero card and a full checklist card in **Account Settings**.
+- **Transaction Risk & Velocity Evaluation (`evaluateTransaction`)**:
+  - **`BLOCK`**: Rejects raw PANs, full IBANs, Stripe secret keys (`sk_live_*`, `rk_live_*`, `whsec_*`), `<script>`/`javascript:`/unencrypted `http://` URLs, transfers targeting `LOCKED` banking blocks, and 24-hour outflows exceeding `dailyPayoutLimitCents` (enforced in both `OistarsApp` and `OistarsRepository.executeFinancialTransaction`).
+  - **`CHALLENGE`**: Triggers mandatory `BiometricPrompt` step-up authentication with the live risk score when payouts cross `>= 75%` of the daily cap, when `>= 3` outgoing payouts occur within 5 minutes, or when settling to an unverified rail.
+  - **`ALLOW`**: Permits verified low-risk deposits and intra-vault operations.
+- **Tamper-Evident Audit Chain (`recordVerdict`)**: Computes a rolling SHA-256 chain hash over each sanitized verdict (`MAX_AUDIT_EVENTS = 25`) and displays truncated chain proofs in **Account Settings** without ever storing credentials or PANs.
+
+### 2. Backend Middleware (`backend/aegisGuard.mjs` & `backend/server.mjs`)
+- **Deep Payload Inspection**: Recursively rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`), raw PAN/IBAN/Stripe secret leaks (`AEGIS_DLP_VIOLATION`), and script/insecure-HTTP injections (`AEGIS_UNSAFE_PAYLOAD`) across authenticated gateway requests.
+- **Per-UID Rate & Burst Throttling**: Caps authenticated API calls at `60 req/min` and payout creations at `6 payouts / 5 min` (`HTTP 429` with `AEGIS_VELOCITY_EXCEEDED`), attaching `aegisRiskScore` to `/api/v1/payment-intents` and `/api/v1/payouts` responses and audit logs.
 
 ---
 
