@@ -95,6 +95,7 @@ import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.security.AegisDecision
 import com.example.security.AegisSecurityLayer
+import com.example.security.AegisVerdict
 import com.example.ui.screens.BlockEditorDialog
 import com.example.ui.screens.ExecuteTransactionDialog
 import com.example.ui.screens.PayoutDestinationDialog
@@ -335,8 +336,29 @@ private fun OistarsAuthenticatedShell(
         isCertificatePinningActive = viewModel.isCertificatePinningActive,
         aegisPosture = aegisPosture,
         aegisEvents = aegisEvents,
+        transactions = transactions,
+        blocks = blocks,
         onSyncRemoteBalance = viewModel::syncRemoteBalance,
         onAvatarStatusMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+        onAuthorizeStatementExport = { onAuthorized ->
+          runWithBiometricGuard(
+            title = "Authorize Statement Export",
+            subtitle = "Confirm biometric identity before exporting encrypted monthly PDF",
+            action = onAuthorized,
+          )
+        },
+        onStatementExportResult = { success, message, monthLabel, txCount ->
+          AegisSecurityLayer.recordVerdict(
+            actionType = "PDF_STATEMENT_EXPORT",
+            verdict = AegisVerdict(
+              decision = if (success) AegisDecision.ALLOW else AegisDecision.BLOCK,
+              riskScore = if (success) 10 else 45,
+              reasons = listOf(message),
+            ),
+            summary = "Statement $monthLabel ($txCount entries) -> AES-128 PDF",
+          )
+          scope.launch { snackbarHostState.showSnackbar(message) }
+        },
         onSaveProfile = { displayName, email, entity, currency, mode, grid, bioGate, alerts, autoApprove, limitCents ->
           runWithBiometricGuard(
             title = "Confirm Account Update",

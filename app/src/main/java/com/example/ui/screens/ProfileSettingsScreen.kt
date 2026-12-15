@@ -23,23 +23,31 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -67,12 +75,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
 import com.example.auth.BiometricAuthManager
 import com.example.data.local.AvatarStorageManager
+import com.example.data.model.BankTransaction
+import com.example.data.model.BankingBlock
 import com.example.data.model.CurrencyCode
 import com.example.data.model.SpatialModePreference
 import com.example.data.model.UserProfile
@@ -81,8 +94,11 @@ import com.example.security.AegisDecision
 import com.example.security.AegisPosture
 import com.example.security.AegisPostureLevel
 import com.example.security.AegisSecurityEvent
+import com.example.security.EncryptedPdfStatementGenerator
 import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToLong
 
 @Composable
@@ -95,8 +111,14 @@ fun ProfileSettingsScreen(
   isCertificatePinningActive: Boolean = false,
   aegisPosture: AegisPosture? = null,
   aegisEvents: List<AegisSecurityEvent> = emptyList(),
+  transactions: List<BankTransaction> = emptyList(),
+  blocks: List<BankingBlock> = emptyList(),
   onSyncRemoteBalance: () -> Unit = {},
   onAvatarStatusMessage: (String) -> Unit = {},
+  onAuthorizeStatementExport: (onAuthorized: () -> Unit) -> Unit = { it() },
+  onStatementExportResult: (success: Boolean, message: String, monthLabel: String, txCount: Int) -> Unit = { _, msg, _, _ ->
+    onAvatarStatusMessage(msg)
+  },
   onSaveProfile: (
     displayName: String,
     email: String?,
@@ -167,8 +189,77 @@ fun ProfileSettingsScreen(
     mutableFloatStateOf(((profile?.dailyPayoutLimitCents ?: 2_500_000L) / 100f).coerceIn(100f, 100000f))
   }
 
+  val monthOptions = remember(transactions) {
+    EncryptedPdfStatementGenerator.availableMonths(transactions)
+  }
+  var selectedMonth by remember(monthOptions) { mutableStateOf(monthOptions.first()) }
+  val statementSummary = remember(
+    selectedMonth,
+    transactions,
+    blocks,
+    displayName,
+    businessEntity,
+    currency,
+    firebaseUser,
+    profile,
+  ) {
+    EncryptedPdfStatementGenerator.buildMonthlySummary(
+      monthOption = selectedMonth,
+      accountHolder = displayName,
+      businessEntity = businessEntity,
+      accountEmail = firebaseUser?.email ?: profile?.email,
+      currency = currency,
+      transactions = transactions,
+      blocks = blocks,
+    )
+  }
+
+  var showStatementPasswordDialog by remember { mutableStateOf(false) }
+  var pendingExportPassword by remember { mutableStateOf<String?>(null) }
+  var isExportingStatement by remember { mutableStateOf(false) }
+
+  val createStatementPdfLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("application/pdf"),
+  ) { uri: Uri? ->
+    val passphrase = pendingExportPassword
+    pendingExportPassword = null
+    if (uri != null && !passphrase.isNullOrEmpty()) {
+      isExportingStatement = true
+      scope.launch {
+        try {
+          withContext(Dispatchers.IO) {
+            val stream = context.contentResolver.openOutputStream(uri)
+              ?: throw IllegalStateException("Could not open destination PDF stream.")
+            stream.use { out ->
+              EncryptedPdfStatementGenerator.writeEncryptedStatementPdf(
+                summary = statementSummary,
+                userPassword = passphrase,
+                output = out,
+              )
+            }
+          }
+          onStatementExportResult(
+            true,
+            "Encrypted PDF saved for ${selectedMonth.label}",
+            selectedMonth.label,
+            statementSummary.transactions.size,
+          )
+        } catch (err: Exception) {
+          onStatementExportResult(
+            false,
+            err.localizedMessage ?: "Failed to export encrypted PDF statement",
+            selectedMonth.label,
+            statementSummary.transactions.size,
+          )
+        } finally {
+          isExportingStatement = false
+        }
+      }
+    }
+  }
+
   LazyColumn(
-    modifier = modifier.fillMaxSize(),
+    modifier = modifier.fillMaxSize().testTag("profile_settings_list"),
     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     verticalArrangement = Arrangement.spacedBy(16.dp),
   ) {
@@ -659,6 +750,108 @@ fun ProfileSettingsScreen(
       }
     }
 
+    // Monthly Encrypted PDF Transaction Statements
+    item {
+      Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth().testTag("monthly_statements_card"),
+      ) {
+        Column(
+          modifier = Modifier.padding(18.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+              Text("Monthly PDF Statements", style = MaterialTheme.typography.titleLarge)
+            }
+            Surface(
+              shape = CircleShape,
+              color = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+              Text(
+                text = "AES-128 PDF",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+              )
+            }
+          }
+
+          Text(
+            text = "Export a password-encrypted ISO PDF ledger with AEGIS SHA-256 verification.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            monthOptions.forEach { option ->
+              FilterChip(
+                selected = selectedMonth.fileSlug == option.fileSlug,
+                onClick = { selectedMonth = option },
+                label = { Text("${option.label} (${option.txCount})") },
+                modifier = Modifier.testTag("statement_month_${option.fileSlug}"),
+              )
+            }
+          }
+
+          Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(
+              modifier = Modifier.padding(12.dp),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Text(
+                text = "${selectedMonth.label} · ${statementSummary.transactions.size} ledger movements",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+              )
+              Text(
+                text = "Inflows ${formatCents(statementSummary.totalInflowCents, currency)} · Outflows ${formatCents(statementSummary.totalOutflowCents, currency)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+          }
+
+          Button(
+            onClick = { showStatementPasswordDialog = true },
+            enabled = !isExportingStatement,
+            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("download_statement_button"),
+          ) {
+            if (isExportingStatement) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onPrimary,
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text("Encrypting Statement...")
+            } else {
+              Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(8.dp))
+              Text("Generate & Download Encrypted PDF")
+            }
+          }
+        }
+      }
+    }
+
     // Save & Sign Out Actions
     item {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -701,6 +894,20 @@ fun ProfileSettingsScreen(
         }
       }
     }
+  }
+
+  if (showStatementPasswordDialog) {
+    EncryptedStatementPasswordDialog(
+      monthLabel = selectedMonth.label,
+      onDismiss = { showStatementPasswordDialog = false },
+      onConfirmPassword = { passphrase ->
+        showStatementPasswordDialog = false
+        onAuthorizeStatementExport {
+          pendingExportPassword = passphrase
+          createStatementPdfLauncher.launch("oistars-xr-statement-${selectedMonth.fileSlug}.pdf")
+        }
+      },
+    )
   }
 }
 
@@ -756,3 +963,82 @@ private fun SfStatusBadge(
     }
   }
 }
+
+@Composable
+private fun EncryptedStatementPasswordDialog(
+  monthLabel: String,
+  onDismiss: () -> Unit,
+  onConfirmPassword: (String) -> Unit,
+) {
+  var password by remember { mutableStateOf("") }
+  var confirmPassword by remember { mutableStateOf("") }
+  var showPassword by remember { mutableStateOf(false) }
+  var errorText by remember { mutableStateOf<String?>(null) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Encrypt $monthLabel Statement", style = MaterialTheme.typography.headlineSmall) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+          text = "Set a PDF opening password (minimum 6 characters). The file is encrypted with AES-128 before saving and the password is never stored.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+          value = password,
+          onValueChange = { password = it.take(64); errorText = null },
+          label = { Text("Statement Password") },
+          singleLine = true,
+          visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+          trailingIcon = {
+            IconButton(onClick = { showPassword = !showPassword }) {
+              Icon(
+                imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                contentDescription = if (showPassword) "Hide password" else "Show password",
+              )
+            }
+          },
+          modifier = Modifier.fillMaxWidth().testTag("statement_password_input"),
+        )
+        OutlinedTextField(
+          value = confirmPassword,
+          onValueChange = { confirmPassword = it.take(64); errorText = null },
+          label = { Text("Confirm Password") },
+          singleLine = true,
+          visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+          modifier = Modifier.fillMaxWidth().testTag("statement_password_confirm_input"),
+        )
+        if (errorText != null) {
+          Text(
+            text = errorText.orEmpty(),
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+          )
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          when {
+            password.length < 6 -> errorText = "Password must be at least 6 characters."
+            password != confirmPassword -> errorText = "Passwords do not match."
+            else -> onConfirmPassword(password)
+          }
+        },
+        modifier = Modifier.testTag("confirm_statement_export_button"),
+      ) {
+        Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("Encrypt & Save PDF")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("Cancel") }
+    },
+  )
+}
+
