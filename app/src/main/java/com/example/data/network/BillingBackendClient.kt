@@ -69,8 +69,16 @@ data class StripeDestinationsListResponse(
   val connectedAccountConfigured: Boolean,
 )
 
+data class StripeRedirectResponse(
+  val redirectUrl: String,
+  val stripeAccountId: String,
+  val accountEmail: String?,
+  val linkType: String,
+)
+
 class BillingBackendClient(
   private val baseUrl: String = BuildConfig.OISTARS_BACKEND_URL,
+  private val stripeBackedUrl: String = BuildConfig.STRIPE_BACKED_URL,
   private val certPinsCsv: String = BuildConfig.BACKEND_CERT_PIN_SHA256,
   private val isDebugBuild: Boolean = BuildConfig.DEBUG,
   private val idTokenProvider: suspend () -> String = {
@@ -81,21 +89,34 @@ class BillingBackendClient(
   },
   customClient: OkHttpClient? = null,
 ) {
-  private val normalizedBaseUrl: String = baseUrl.trim().trimEnd('/')
+  private val trimmedBaseUrl: String = baseUrl.trim().trimEnd('/')
+  private val trimmedStripeBackedUrl: String = stripeBackedUrl.trim().trimEnd('/')
+
+  private val normalizedApiBaseUrl: String = when {
+    trimmedBaseUrl.isNotEmpty() && !isStripeHostedUrl(trimmedBaseUrl) -> trimmedBaseUrl
+    trimmedStripeBackedUrl.isNotEmpty() && !isStripeHostedUrl(trimmedStripeBackedUrl) -> trimmedStripeBackedUrl
+    else -> ""
+  }
+
+  private val directStripeRedirectUrl: String? =
+    trimmedStripeBackedUrl.takeIf { isStripeHostedUrl(it) }
+      ?: trimmedBaseUrl.takeIf { isStripeHostedUrl(it) }
 
   private val client: OkHttpClient = customClient ?: buildOkHttpClient(
-    baseUrl = normalizedBaseUrl,
+    baseUrl = normalizedApiBaseUrl,
     certPinsCsv = certPinsCsv,
     isDebugBuild = isDebugBuild,
   )
 
   fun isConfigured(): Boolean {
-    val parsed = normalizedBaseUrl.toHttpUrlOrNull() ?: return false
+    val parsed = normalizedApiBaseUrl.toHttpUrlOrNull() ?: return false
     return isDebugBuild || parsed.isHttps
   }
 
+  fun isStripeRedirectAvailable(): Boolean = isConfigured() || directStripeRedirectUrl != null
+
   fun isCertificatePinningActive(): Boolean =
-    normalizedBaseUrl.startsWith("https://") && parsePins(certPinsCsv).isNotEmpty()
+    normalizedApiBaseUrl.startsWith("https://") && parsePins(certPinsCsv).isNotEmpty()
 
   suspend fun fetchBillingConfig(): Result<BillingConfigResponse> = executeGet("/api/v1/billing/config") { json ->
     BillingConfigResponse(
@@ -261,6 +282,40 @@ class BillingBackendClient(
       )
     }
 
+  suspend fun requestStripeRedirectLink(
+    accountEmail: String? = null,
+    idempotencyKey: String = UUID.randomUUID().toString(),
+  ): Result<StripeRedirectResponse> {
+    val cleanEmail = accountEmail?.trim()?.takeIf { it.isNotEmpty() }
+    val directUrl = directStripeRedirectUrl
+    if (directUrl != null) {
+      return runCatching {
+        val safeUrl = validateSafeStripeRedirectUrl(directUrl, directUrl)
+        StripeRedirectResponse(
+          redirectUrl = safeUrl,
+          stripeAccountId = "direct_stripe_backed_url",
+          accountEmail = cleanEmail,
+          linkType = "direct_stripe_backed_url",
+        )
+      }
+    }
+    val body = JSONObject().apply {
+      cleanEmail?.let { put("accountEmail", it) }
+    }
+    return executePost("/api/v1/stripe/connect/redirect", body, idempotencyKey) { json ->
+      val safeRedirect = validateSafeStripeRedirectUrl(
+        rawUrl = json.getString("redirectUrl"),
+        configuredOriginUrl = normalizedApiBaseUrl,
+      )
+      StripeRedirectResponse(
+        redirectUrl = safeRedirect,
+        stripeAccountId = json.optString("stripeAccountId", "acct_connected"),
+        accountEmail = json.optString("accountEmail").takeIf { it.isNotBlank() && it != "null" },
+        linkType = json.optString("linkType", "account_onboarding"),
+      )
+    }
+  }
+
   private suspend fun <T> executeGet(
     path: String,
     parser: (JSONObject) -> T,
@@ -293,7 +348,7 @@ class BillingBackendClient(
       val token = idTokenProvider()
       withContext(Dispatchers.IO) {
         val builder = Request.Builder()
-          .url("$normalizedBaseUrl$path")
+          .url("$normalizedApiBaseUrl$path")
           .header("Authorization", "Bearer $token")
           .header("Accept", "application/json")
         if (idempotencyKey != null) {
@@ -308,10 +363,15 @@ class BillingBackendClient(
 
         client.newCall(builder.build()).execute().use { response ->
           val raw = response.body?.string().orEmpty()
-          val json = if (raw.isNotBlank()) JSONObject(raw) else JSONObject()
+          val json = if (raw.isNotBlank()) runCatching { JSONObject(raw) }.getOrNull() else JSONObject()
           if (!response.isSuccessful) {
-            val msg = json.optString("error").ifBlank { "Backend request failed (${response.code})" }
+            val msg = json?.optString("error").orEmpty().ifBlank {
+              "Backend request failed (${response.code})"
+            }
             throw IllegalStateException(msg)
+          }
+          if (json == null) {
+            throw IllegalStateException("Unexpected non-JSON response from billing backend.")
           }
           Result.success(parser(json))
         }
@@ -325,6 +385,36 @@ class BillingBackendClient(
 
   companion object {
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+    internal fun isStripeHostedUrl(rawUrl: String): Boolean {
+      val parsed = rawUrl.trim().toHttpUrlOrNull() ?: return false
+      if (!parsed.isHttps || parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+      val host = parsed.host.lowercase()
+      return host == "stripe.com" || host.endsWith(".stripe.com")
+    }
+
+    internal fun validateSafeStripeRedirectUrl(
+      rawUrl: String,
+      configuredOriginUrl: String = "",
+    ): String {
+      val trimmed = rawUrl.trim()
+      val parsed = trimmed.toHttpUrlOrNull()
+        ?: throw IllegalArgumentException("Blocked invalid or non-HTTPS Stripe redirect URL.")
+      require(parsed.isHttps && parsed.username.isEmpty() && parsed.password.isEmpty()) {
+        "Stripe redirect URL must use HTTPS without embedded credentials."
+      }
+      val host = parsed.host.lowercase()
+      val isStripeDomain = host == "stripe.com" || host.endsWith(".stripe.com")
+      val configuredParsed = configuredOriginUrl.trim().toHttpUrlOrNull()
+      val matchesConfiguredHttpsOrigin = configuredParsed != null &&
+        configuredParsed.isHttps &&
+        configuredParsed.host.equals(host, ignoreCase = true) &&
+        configuredParsed.port == parsed.port
+      require(isStripeDomain || matchesConfiguredHttpsOrigin) {
+        "Blocked untrusted redirect host: $host"
+      }
+      return parsed.toString()
+    }
 
     internal fun parsePins(csv: String): List<String> =
       csv.split(",")

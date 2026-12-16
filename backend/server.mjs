@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import { AegisGuardError, createAegisBackendGuard } from "./aegisGuard.mjs";
 import { AuthError, createFirebaseTokenVerifier } from "./authVerifier.mjs";
 import { createInMemoryBillingStore } from "./store.mjs";
-import { createStripeClient, StripeGatewayError } from "./stripeClient.mjs";
+import { createStripeClient, StripeGatewayError, validateStripeHostedUrl } from "./stripeClient.mjs";
 
 const ALLOWED_CURRENCIES = new Set(["USD", "EUR", "GBP"]);
 
@@ -80,6 +80,32 @@ function requireIdempotencyKey(req) {
   return key;
 }
 
+function validateAccountEmail(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") {
+    throw new HttpRequestError("accountEmail must be a string.", 400);
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 120 || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(trimmed)) {
+    throw new HttpRequestError("Provide a valid accountEmail address.", 400);
+  }
+  return trimmed;
+}
+
+function normalizeStripeBackedBaseUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return "";
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+      return "";
+    }
+    return parsed.origin + parsed.pathname.replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
+}
+
 export function createBillingApp({
   verifyIdToken,
   stripeClient,
@@ -87,6 +113,7 @@ export function createBillingApp({
   aegisGuard = createAegisBackendGuard(),
   publishableKey = "",
   defaultConnectedAccountId = null,
+  stripeBackedUrl = "",
   maxSinglePayoutCents = 2_500_000,
   allowedOrigin = "",
 } = {}) {
@@ -99,6 +126,7 @@ export function createBillingApp({
   if (!store) {
     throw new Error("store is required.");
   }
+  const safeStripeBackedBase = normalizeStripeBackedBaseUrl(stripeBackedUrl);
 
   return async function handleRequest(req, res) {
     const corsHeaders = {};
@@ -145,6 +173,18 @@ export function createBillingApp({
         return jsonResponse(res, 200, { received: true }, corsHeaders);
       }
 
+      if (method === "GET" && (pathname === "/stripe/return" || pathname === "/stripe/refresh")) {
+        return jsonResponse(
+          res,
+          200,
+          {
+            ok: true,
+            status: pathname === "/stripe/return" ? "onboarding_returned" : "onboarding_refresh",
+          },
+          corsHeaders,
+        );
+      }
+
       // Every other endpoint requires a verified Firebase Auth ID token
       const user = await verifyIdToken(req.headers.authorization);
       const uid = user.uid;
@@ -158,8 +198,83 @@ export function createBillingApp({
           {
             publishableKey: publishableKey || null,
             configured: Boolean(publishableKey),
+            stripeBackedConfigured: Boolean(safeStripeBackedBase),
             maxSinglePayoutCents,
             aegisProtected: true,
+          },
+          corsHeaders,
+        );
+      }
+
+      if (method === "POST" && pathname === "/api/v1/stripe/connect/redirect") {
+        const idempotencyKey = requireIdempotencyKey(req);
+        const body = parseJsonBody(await readRequestBody(req));
+        aegisGuard.inspectRequest({ uid, action: "STRIPE_CONNECT_REDIRECT", body });
+        const requestedEmail = validateAccountEmail(body.accountEmail);
+
+        let accountId = connectedAccountId;
+        let accountDetails = null;
+        if (!accountId) {
+          const emailForAccount = requestedEmail || validateAccountEmail(user.email);
+          accountDetails = await stripeClient.createConnectAccount({
+            email: emailForAccount,
+            uid,
+            idempotencyKey: `${idempotencyKey}_acct`,
+          });
+          accountId = accountDetails.id;
+          await store.setConnectedAccountId(uid, accountId);
+        } else {
+          accountDetails = await stripeClient.retrieveConnectAccount({ stripeAccount: accountId });
+        }
+
+        let link;
+        if (accountDetails.detailsSubmitted) {
+          if (accountDetails.type === "express") {
+            link = await stripeClient.createLoginLink({
+              stripeAccount: accountId,
+              idempotencyKey: `${idempotencyKey}_login`,
+            });
+          } else {
+            link = {
+              url: "https://dashboard.stripe.com/",
+              expiresAt: null,
+              linkType: "standard_dashboard",
+            };
+          }
+        } else {
+          if (!safeStripeBackedBase) {
+            throw new HttpRequestError(
+              "Configure HTTPS STRIPE_BACKED_URL on the server to mint Stripe Connect onboarding return links.",
+              400,
+            );
+          }
+          link = await stripeClient.createAccountLink({
+            stripeAccount: accountId,
+            returnUrl: `${safeStripeBackedBase}/stripe/return`,
+            refreshUrl: `${safeStripeBackedBase}/stripe/refresh`,
+            idempotencyKey: `${idempotencyKey}_onboard`,
+          });
+        }
+
+        const safeRedirectUrl = validateStripeHostedUrl(link.url);
+        const resolvedEmail = requestedEmail || accountDetails.email || user.email || null;
+        await store.appendAuditLog({
+          uid,
+          action: "STRIPE_CONNECT_REDIRECT_ISSUED",
+          resourceType: "stripe_account",
+          resourceId: accountId,
+          status: link.linkType,
+          metadata: { linkType: link.linkType, hasEmailHint: Boolean(resolvedEmail) },
+        });
+        return jsonResponse(
+          res,
+          200,
+          {
+            redirectUrl: safeRedirectUrl,
+            stripeAccountId: accountId,
+            accountEmail: resolvedEmail,
+            linkType: link.linkType,
+            expiresAt: link.expiresAt ?? null,
           },
           corsHeaders,
         );
@@ -338,6 +453,10 @@ export function createBillingApp({
             rawDestId && /^[a-zA-Z0-9_-]{1,128}$/.test(rawDestId)
               ? rawDestId
               : `stripe_${stripeExternalAccountId}`;
+          const isAcctId = stripeExternalAccountId.startsWith("acct_");
+          if (isAcctId && !(await store.getConnectedAccountId(uid))) {
+            await store.setConnectedAccountId(uid, stripeExternalAccountId);
+          }
           resolved = await store.registerDestination(uid, destId, {
             label,
             institutionName,
@@ -348,6 +467,7 @@ export function createBillingApp({
             primaryDefault: Boolean(body.primaryDefault),
             verificationStatus: "VERIFIED",
             stripeExternalAccountId,
+            stripeConnectedAccountId: isAcctId ? stripeExternalAccountId : connectedAccountId,
           });
         }
 
@@ -417,22 +537,30 @@ export function createBillingApp({
         }
 
         const description = typeof body.description === "string" ? body.description.trim().slice(0, 120) : "";
+        const destExtId = ownedDest.stripeExternalAccountId || null;
+        const effectiveStripeAccount =
+          ownedDest.stripeConnectedAccountId ||
+          (destExtId && destExtId.startsWith("acct_") ? destExtId : null) ||
+          connectedAccountId;
+        const effectiveExternalDest =
+          destExtId && /^(ba|card)_/.test(destExtId) ? destExtId : null;
+
         const payout = await stripeClient.createPayout({
           amountCents,
           currency,
           destinationId,
-          stripeExternalAccountId: ownedDest.stripeExternalAccountId || null,
+          stripeExternalAccountId: effectiveExternalDest,
           uid,
           description,
           idempotencyKey,
-          stripeAccount: connectedAccountId,
+          stripeAccount: effectiveStripeAccount,
         });
 
         await store.savePayout({
           id: payout.id,
           uid,
           destinationId,
-          stripeExternalAccountId: payout.destination || ownedDest.stripeExternalAccountId || null,
+          stripeExternalAccountId: payout.destination || destExtId || null,
           amountCents: payout.amountCents,
           currency: payout.currency,
           status: payout.status,
@@ -445,7 +573,7 @@ export function createBillingApp({
           amountCents: payout.amountCents,
           currency: payout.currency,
           status: payout.status,
-          stripeExternalAccountId: payout.destination || ownedDest.stripeExternalAccountId || null,
+          stripeExternalAccountId: payout.destination || destExtId || null,
           idempotencyKey,
           aegisRiskScore: aegisRisk.riskScore,
         };
@@ -552,6 +680,7 @@ function startServerFromEnv() {
     10,
   );
   const allowedOrigin = process.env.ALLOWED_ORIGIN || "";
+  const stripeBackedUrl = process.env.STRIPE_BACKED_URL || process.env.PUBLIC_APP_URL || "";
 
   const verifyIdToken = createFirebaseTokenVerifier({ projectId });
   const stripeClient = createStripeClient({ secretKey, webhookSecret });
@@ -562,6 +691,7 @@ function startServerFromEnv() {
     store,
     publishableKey,
     defaultConnectedAccountId,
+    stripeBackedUrl,
     maxSinglePayoutCents,
     allowedOrigin,
   });

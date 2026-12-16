@@ -1,5 +1,9 @@
 package com.example.ui
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -95,6 +99,7 @@ import com.example.data.model.PayoutDestination
 import com.example.data.model.PayoutRailType
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
+import com.example.data.network.BillingBackendClient
 import com.example.security.AegisDecision
 import com.example.security.AegisSecurityLayer
 import com.example.security.AegisVerdict
@@ -208,11 +213,31 @@ private fun OistarsAuthenticatedShell(
   var initialTxType by remember { mutableStateOf(TransactionType.PAYOUT) }
   var inspectingTx by remember { mutableStateOf<BankTransaction?>(null) }
 
+  val pendingStripeRedirectUrl by viewModel.pendingStripeRedirectUrl.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
   LaunchedEffect(actionMessage) {
     actionMessage?.let { msg ->
       snackbarHostState.showSnackbar(msg)
       viewModel.clearActionMessage()
+    }
+  }
+  LaunchedEffect(pendingStripeRedirectUrl) {
+    pendingStripeRedirectUrl?.let { targetUrl ->
+      viewModel.clearPendingStripeRedirect()
+      try {
+        val safeUrl = BillingBackendClient.validateSafeStripeRedirectUrl(targetUrl)
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+          addCategory(Intent.CATEGORY_BROWSABLE)
+          if (context !is Activity) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          }
+        }
+        context.startActivity(intent)
+      } catch (_: ActivityNotFoundException) {
+        snackbarHostState.showSnackbar("No browser app available to open Stripe link.")
+      } catch (e: Exception) {
+        snackbarHostState.showSnackbar(e.localizedMessage ?: "Unable to launch Stripe browser redirect.")
+      }
     }
   }
 
@@ -299,6 +324,8 @@ private fun OistarsAuthenticatedShell(
       AppSection.PAYOUT_RAILS -> PayoutDestinationsScreen(
         destinationsState = destinationsState,
         isBackendConfigured = viewModel.isBackendConfigured,
+        isStripeRedirectConfigured = viewModel.isStripeRedirectAvailable,
+        defaultStripeEmail = profile?.email ?: firebaseUser.email.orEmpty(),
         onAddDestination = {
           editingDestination = null
           initialDestinationRail = PayoutRailType.ACH
@@ -310,6 +337,14 @@ private fun OistarsAuthenticatedShell(
           showDestinationDialog = true
         },
         onSyncStripeDestinations = viewModel::syncStripePayoutDestinations,
+        onOpenStripeAccount = { email ->
+          runWithBiometricGuard(
+            title = "Authorize Stripe Redirect",
+            subtitle = "Confirm identity before opening Stripe Connect account",
+          ) {
+            viewModel.openStripeBackedAccount(email)
+          }
+        },
         onEditDestination = { dest ->
           editingDestination = dest
           initialDestinationRail = dest.railEnum
@@ -420,6 +455,8 @@ private fun OistarsAuthenticatedShell(
             PayoutDestinationsScreen(
               destinationsState = destinationsState,
               isBackendConfigured = viewModel.isBackendConfigured,
+              isStripeRedirectConfigured = viewModel.isStripeRedirectAvailable,
+              defaultStripeEmail = profile?.email ?: firebaseUser.email.orEmpty(),
               onAddDestination = {
                 editingDestination = null
                 initialDestinationRail = PayoutRailType.ACH
@@ -431,6 +468,14 @@ private fun OistarsAuthenticatedShell(
                 showDestinationDialog = true
               },
               onSyncStripeDestinations = viewModel::syncStripePayoutDestinations,
+              onOpenStripeAccount = { email ->
+                runWithBiometricGuard(
+                  title = "Authorize Stripe Redirect",
+                  subtitle = "Confirm identity before opening Stripe Connect account",
+                ) {
+                  viewModel.openStripeBackedAccount(email)
+                }
+              },
               onEditDestination = { dest ->
                 editingDestination = dest
                 initialDestinationRail = dest.railEnum

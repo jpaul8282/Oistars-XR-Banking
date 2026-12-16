@@ -16,10 +16,11 @@ android {
     applicationId = "com.aistudio.oistarsxr.qxvkmt"
     minSdk = 24
     targetSdk = 36
-    versionCode = 3
-    versionName = "3.0"
+    versionCode = 4
+    versionName = "4.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    buildConfigField("String", "STRIPE_BACKED_URL", "\"\"")
     buildConfigField("String", "OISTARS_BACKEND_URL", "\"\"")
     buildConfigField("String", "STRIPE_PUBLISHABLE_KEY", "\"\"")
     buildConfigField("String", "BACKEND_CERT_PIN_SHA256", "\"\"")

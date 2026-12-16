@@ -61,6 +61,9 @@ class OistarsViewModel(
   private val _isBusy = MutableStateFlow(false)
   val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+  private val _pendingStripeRedirectUrl = MutableStateFlow<String?>(null)
+  val pendingStripeRedirectUrl: StateFlow<String?> = _pendingStripeRedirectUrl.asStateFlow()
+
   val userProfileState: StateFlow<UiState<UserProfile?>> =
     repository
       .observeUserProfile(currentUserId)
@@ -232,11 +235,12 @@ class OistarsViewModel(
       val result = repository.syncStripePayoutDestinations()
       _isBusy.value = false
       result
-        .onSuccess { count ->
-          _actionMessage.value = if (count > 0) {
-            "Synced $count Stripe payout destination(s)"
-          } else {
-            "No external Stripe payout accounts found on connected account"
+        .onSuccess { sync ->
+          _actionMessage.value = when {
+            sync.syncedCount > 0 -> "Synced ${sync.syncedCount} Stripe payout destination(s)"
+            !sync.connectedAccountConfigured ->
+              "No Stripe connected account linked yet — tap Open Stripe Account or Link Stripe Account"
+            else -> "Connected to Stripe, but no external bank accounts are attached yet"
           }
         }
         .onFailure { err ->
@@ -282,7 +286,29 @@ class OistarsViewModel(
   }
 
   val isBackendConfigured: Boolean get() = repository.isBackendConfigured()
+  val isStripeRedirectAvailable: Boolean get() = repository.isStripeRedirectConfigured()
   val isCertificatePinningActive: Boolean get() = repository.isCertificatePinningActive()
+
+  fun clearPendingStripeRedirect() {
+    _pendingStripeRedirectUrl.value = null
+  }
+
+  fun openStripeBackedAccount(accountEmail: String? = null) {
+    viewModelScope.launch {
+      _isBusy.value = true
+      val result = repository.requestStripeConnectRedirect(accountEmail)
+      _isBusy.value = false
+      result
+        .onSuccess { response ->
+          _pendingStripeRedirectUrl.value = response.redirectUrl
+          val targetLabel = response.accountEmail ?: response.stripeAccountId
+          _actionMessage.value = "Redirecting to Stripe Connect ($targetLabel)"
+        }
+        .onFailure { err ->
+          _actionMessage.value = err.localizedMessage ?: "Unable to launch Stripe redirect"
+        }
+    }
+  }
 
   fun settlePendingTransaction(
     transactionId: String,

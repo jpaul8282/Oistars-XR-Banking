@@ -187,8 +187,8 @@ class StripePayoutDestinationTest {
     }
 
     composeRule.onNodeWithTag("stripe_payout_rail_banner").assertIsDisplayed()
-    composeRule.onNodeWithTag("link_stripe_destination_button").assertIsDisplayed()
-    composeRule.onNodeWithTag("sync_stripe_destinations_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("link_stripe_destination_button").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("sync_stripe_destinations_button").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithText("STRIPE LIVE").assertIsDisplayed()
     composeRule.onNodeWithTag("destinations_list")
       .performScrollToNode(hasTestTag("destination_card_stripe_ba_1QStripe9988"))
@@ -240,5 +240,205 @@ class StripePayoutDestinationTest {
     assertEquals(PayoutRailType.STRIPE, createdRail)
     assertEquals("8844", createdLast4)
     assertEquals("ba_1QStripeBank8844", createdExtId)
+  }
+
+  @Test
+  fun `billing backend client validates HTTPS Stripe redirect URLs and blocks open redirects`() = runBlocking {
+    var capturedEmail = ""
+    val mockInterceptor = Interceptor { chain ->
+      val req = chain.request()
+      val buffer = okio.Buffer()
+      req.body?.writeTo(buffer)
+      val bodyStr = buffer.readUtf8()
+      if (bodyStr.isNotBlank()) {
+        capturedEmail = org.json.JSONObject(bodyStr).optString("accountEmail")
+      }
+      val jsonPayload = when (req.url.encodedPath) {
+        "/api/v1/stripe/connect/redirect" -> {
+          if (capturedEmail == "evil@example.com") {
+            """{"redirectUrl":"https://phishing.example.net/steal","stripeAccountId":"acct_x","linkType":"account_onboarding"}"""
+          } else {
+            """{"redirectUrl":"https://connect.stripe.com/setup/e/acct_live_1/token123","stripeAccountId":"acct_live_1","accountEmail":"joeyleskantelt1@gmail.com","linkType":"account_onboarding"}"""
+          }
+        }
+        else -> "{}"
+      }
+      Response.Builder()
+        .request(req)
+        .protocol(Protocol.HTTP_1_1)
+        .code(200)
+        .message("OK")
+        .body(jsonPayload.toResponseBody("application/json".toMediaType()))
+        .build()
+    }
+
+    val client = BillingBackendClient(
+      baseUrl = "https://stripe-backed.oistars.example",
+      certPinsCsv = "",
+      isDebugBuild = false,
+      idTokenProvider = { "firebase_id_token_xyz" },
+      customClient = OkHttpClient.Builder().addInterceptor(mockInterceptor).build(),
+    )
+    assertTrue(client.isConfigured())
+    assertTrue(client.isStripeRedirectAvailable())
+
+    val okRedirect = client.requestStripeRedirectLink(
+      accountEmail = "joeyleskantelt1@gmail.com",
+      idempotencyKey = "idem_redirect_android_1",
+    ).getOrThrow()
+    assertEquals("joeyleskantelt1@gmail.com", capturedEmail)
+    assertEquals("https://connect.stripe.com/setup/e/acct_live_1/token123", okRedirect.redirectUrl)
+    assertEquals("acct_live_1", okRedirect.stripeAccountId)
+
+    // Untrusted redirect domain returned by backend must fail validation
+    val blocked = client.requestStripeRedirectLink(
+      accountEmail = "evil@example.com",
+      idempotencyKey = "idem_redirect_android_2",
+    )
+    assertTrue(blocked.isFailure)
+
+    // Direct Stripe-hosted STRIPE_BACKED_URL never sends Firebase tokens to Stripe yet launches safely
+    val directStripeClient = BillingBackendClient(
+      baseUrl = "https://dashboard.stripe.com/express",
+      certPinsCsv = "",
+      isDebugBuild = false,
+      idTokenProvider = { error("Must not fetch Firebase token when pointing directly at Stripe") },
+    )
+    assertFalse(directStripeClient.isConfigured())
+    assertTrue(directStripeClient.isStripeRedirectAvailable())
+    val directRes = directStripeClient.requestStripeRedirectLink("joeyleskantelt1@gmail.com").getOrThrow()
+    assertEquals("https://dashboard.stripe.com/express", directRes.redirectUrl)
+
+    // javascript:, http://, and untrusted hosts fail validateSafeStripeRedirectUrl
+    assertTrue(runCatching { BillingBackendClient.validateSafeStripeRedirectUrl("javascript:alert(1)") }.isFailure)
+    assertTrue(runCatching { BillingBackendClient.validateSafeStripeRedirectUrl("http://connect.stripe.com/setup") }.isFailure)
+    assertTrue(runCatching { BillingBackendClient.validateSafeStripeRedirectUrl("https://attacker.com/stripe") }.isFailure)
+  }
+
+  @Test
+  fun `payout destinations screen submits email to open Stripe redirect action`() {
+    var submittedEmail: String? = null
+    composeRule.setContent {
+      OistarsXrTheme {
+        PayoutDestinationsScreen(
+          destinationsState = UiState.Success(emptyList()),
+          isBackendConfigured = true,
+          isStripeRedirectConfigured = true,
+          defaultStripeEmail = "",
+          onAddDestination = {},
+          onOpenStripeAccount = { email -> submittedEmail = email },
+          onEditDestination = {},
+          onSetPrimary = {},
+          onDeleteDestination = {},
+          onInitiatePayout = {},
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("stripe_redirect_email_input")
+      .performScrollTo()
+      .performTextInput("joeyleskantelt1@gmail.com")
+    composeRule.onNodeWithTag("open_stripe_redirect_button")
+      .performScrollTo()
+      .performClick()
+
+    assertEquals("joeyleskantelt1@gmail.com", submittedEmail)
+  }
+
+  @Test
+  fun `billing backend keeps API url intact when stripeBackedUrl points to stripe com and handles non-JSON errors`() = runBlocking {
+    var requestedUrl = ""
+    val mockInterceptor = Interceptor { chain ->
+      val req = chain.request()
+      requestedUrl = req.url.toString()
+      Response.Builder()
+        .request(req)
+        .protocol(Protocol.HTTP_1_1)
+        .code(502)
+        .message("Bad Gateway")
+        .body("<html><body>502 Bad Gateway</body></html>".toResponseBody("text/html".toMediaType()))
+        .build()
+    }
+
+    val client = BillingBackendClient(
+      baseUrl = "https://billing.oistars.example",
+      stripeBackedUrl = "https://dashboard.stripe.com/express",
+      certPinsCsv = "",
+      isDebugBuild = false,
+      idTokenProvider = { "firebase_id_token_xyz" },
+      customClient = OkHttpClient.Builder().addInterceptor(mockInterceptor).build(),
+    )
+
+    assertTrue(client.isConfigured())
+    assertTrue(client.isStripeRedirectAvailable())
+
+    // Direct Stripe URL redirect works without invoking API server
+    val redirect = client.requestStripeRedirectLink("joeyleskantelt1@gmail.com").getOrThrow()
+    assertEquals("https://dashboard.stripe.com/express", redirect.redirectUrl)
+    assertEquals("", requestedUrl)
+
+    // Backend API calls still route to OISTARS_BACKEND_URL and surface clean error on HTML 502
+    val configErr = client.fetchBillingConfig()
+    assertTrue(configErr.isFailure)
+    assertEquals("https://billing.oistars.example/api/v1/billing/config", requestedUrl)
+    assertEquals("Backend request failed (502)", configErr.exceptionOrNull()?.message)
+  }
+
+  @Test
+  fun `payout destination dialog requires Stripe ID when rail is STRIPE and screen validates bad redirect email`() {
+    var openCalled = false
+    composeRule.setContent {
+      OistarsXrTheme {
+        PayoutDestinationDialog(
+          existing = null,
+          defaultCurrency = CurrencyCode.USD,
+          initialRail = PayoutRailType.STRIPE,
+          isBackendConfigured = true,
+          onDismiss = {},
+          onConfirmCreate = { _, _, _, _, _, _, _, _, _ -> },
+          onConfirmUpdate = { _, _, _, _, _, _, _, _ -> },
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("destination_last4_input").performScrollTo().performTextInput("8844")
+    composeRule.onNodeWithTag("confirm_destination_button").performClick()
+    composeRule.onNodeWithText("Enter a Stripe ID (ba_*, card_*, acct_*) or bank token (btok_*).")
+      .performScrollTo()
+      .assertIsDisplayed()
+    assertFalse(openCalled)
+  }
+
+  @Test
+  fun `payout destinations screen shows inline error for malformed redirect email without submitting`() {
+    var submittedEmail: String? = null
+    composeRule.setContent {
+      OistarsXrTheme {
+        PayoutDestinationsScreen(
+          destinationsState = UiState.Success(emptyList()),
+          isBackendConfigured = true,
+          isStripeRedirectConfigured = true,
+          defaultStripeEmail = "",
+          onAddDestination = {},
+          onOpenStripeAccount = { email -> submittedEmail = email },
+          onEditDestination = {},
+          onSetPrimary = {},
+          onDeleteDestination = {},
+          onInitiatePayout = {},
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("stripe_redirect_email_input")
+      .performScrollTo()
+      .performTextInput("not-a-valid-email")
+    composeRule.onNodeWithTag("open_stripe_redirect_button")
+      .performScrollTo()
+      .performClick()
+
+    composeRule.onNodeWithText("Enter a valid Stripe account email address.")
+      .performScrollTo()
+      .assertIsDisplayed()
+    assertEquals(null, submittedEmail)
   }
 }

@@ -23,6 +23,7 @@ import com.example.data.model.UserProfile
 import com.example.data.model.VerificationStatus
 import com.example.data.model.generateReferenceCode
 import com.example.data.network.BillingBackendClient
+import com.example.data.network.StripeRedirectResponse
 import com.example.security.AegisDecision
 import com.example.security.AegisSecurityLayer
 import com.google.firebase.Firebase
@@ -43,6 +44,11 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
+
+data class StripeSyncResult(
+  val syncedCount: Int,
+  val connectedAccountConfigured: Boolean,
+)
 
 class OistarsRepository(
   private val db: FirebaseFirestore,
@@ -66,6 +72,8 @@ class OistarsRepository(
   )
 
   fun isBackendConfigured(): Boolean = billingClient?.isConfigured() == true
+
+  fun isStripeRedirectConfigured(): Boolean = billingClient?.isStripeRedirectAvailable() == true
 
   fun isCertificatePinningActive(): Boolean = billingClient?.isCertificatePinningActive() == true
 
@@ -423,7 +431,7 @@ class OistarsRepository(
         }
         val backend = billingClient?.takeIf { it.isConfigured() }
           ?: throw IllegalStateException(
-            "Configure OISTARS_BACKEND_URL to attach a tokenized Stripe external account (btok_*).",
+            "Configure STRIPE_BACKED_URL or OISTARS_BACKEND_URL to attach a tokenized Stripe external account (btok_*).",
           )
         val linked = backend.linkStripeDestination(
           externalAccountToken = cleanBankToken,
@@ -440,6 +448,10 @@ class OistarsRepository(
         require(SensitiveInputValidator.isValidStripeExternalAccountId(resolvedStripeExtId)) {
           "Stripe external account ID must start with ba_, card_, or acct_."
         }
+      } else if (railType == PayoutRailType.STRIPE) {
+        throw IllegalArgumentException(
+          "Stripe destination requires an account ID (ba_*, card_*, acct_*) or bank token (btok_*).",
+        )
       }
 
       require(cleanLast4.length == 4) { "Account last 4 must be 4 alphanumeric characters." }
@@ -504,7 +516,7 @@ class OistarsRepository(
     }
   }
 
-  suspend fun syncStripePayoutDestinations(): Result<Int> {
+  suspend fun syncStripePayoutDestinations(): Result<StripeSyncResult> {
     var docPath = "users/unauthenticated/payout_destinations"
     return try {
       val uid = requireUserId()
@@ -514,19 +526,50 @@ class OistarsRepository(
       val collRef = db.collection("users").document(uid).collection("payout_destinations")
       docPath = collRef.path
       if (synced.destinations.isEmpty()) {
-        return Result.success(0)
+        return Result.success(
+          StripeSyncResult(
+            syncedCount = 0,
+            connectedAccountConfigured = synced.connectedAccountConfigured,
+          ),
+        )
       }
+      val sanitizedIds = synced.destinations.map { dest ->
+        dest.destinationId
+          .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+          .take(128)
+          .ifBlank { "stripe_${UUID.randomUUID().toString().replace("-", "")}" }
+      }
+      val hasSyncedPrimary = synced.destinations.any { it.primaryDefault }
+      val existingDocsSnapshot = collRef.get().await()
+      val existingDocsById = existingDocsSnapshot.documents.associateBy { it.id }
+
       val batch = db.batch()
-      for (dest in synced.destinations) {
-        val docRef = collRef.document(dest.destinationId.take(128))
-        val existing = docRef.get().await()
+      if (hasSyncedPrimary) {
+        val syncedIdSet = sanitizedIds.toSet()
+        for (doc in existingDocsSnapshot.documents) {
+          if (doc.id !in syncedIdSet && doc.getBoolean("primaryDefault") == true) {
+            batch.update(
+              doc.reference,
+              mapOf("primaryDefault" to false, "updatedAt" to FieldValue.serverTimestamp()),
+            )
+          }
+        }
+      }
+
+      var primaryAssigned = false
+      synced.destinations.forEachIndexed { idx, dest ->
+        val safeDocId = sanitizedIds[idx]
+        val docRef = collRef.document(safeDocId)
+        val isPrimary = dest.primaryDefault && !primaryAssigned
+        if (isPrimary) primaryAssigned = true
+
         val baseFields = mutableMapOf<String, Any>(
           "label" to dest.label.trim().take(60).ifBlank { "Stripe Payout Account" },
           "institutionName" to dest.institutionName.trim().take(60).ifBlank { "Stripe Treasury" },
           "railType" to PayoutRailType.STRIPE.name,
           "accountLast4" to dest.last4.filter { it.isLetterOrDigit() }.takeLast(4).padStart(4, '0'),
           "currency" to CurrencyCode.fromRaw(dest.currency).name,
-          "primaryDefault" to dest.primaryDefault,
+          "primaryDefault" to isPrimary,
           "verificationStatus" to if (dest.verificationStatus == VerificationStatus.PENDING.name) {
             VerificationStatus.PENDING.name
           } else {
@@ -534,15 +577,20 @@ class OistarsRepository(
           },
           "updatedAt" to FieldValue.serverTimestamp(),
         )
-        dest.routingHint?.trim()?.take(32)?.takeIf { it.isNotEmpty() }?.let {
-          baseFields["routingHint"] = it
+        val cleanHint = dest.routingHint?.trim()?.take(32)?.takeIf { it.isNotEmpty() }
+        if (cleanHint != null) {
+          baseFields["routingHint"] = cleanHint
         }
-        dest.stripeExternalAccountId
+        val cleanExtId = dest.stripeExternalAccountId
           ?.trim()
           ?.takeIf { SensitiveInputValidator.isValidStripeExternalAccountId(it) }
-          ?.let { baseFields["stripeExternalAccountId"] = it }
+        if (cleanExtId != null) {
+          baseFields["stripeExternalAccountId"] = cleanExtId
+        }
 
-        if (existing.exists()) {
+        if (existingDocsById.containsKey(safeDocId)) {
+          if (cleanHint == null) baseFields["routingHint"] = FieldValue.delete()
+          if (cleanExtId == null) baseFields["stripeExternalAccountId"] = FieldValue.delete()
           batch.update(docRef, baseFields)
         } else {
           baseFields["createdAt"] = FieldValue.serverTimestamp()
@@ -550,11 +598,40 @@ class OistarsRepository(
         }
       }
       batch.commit().await()
-      Result.success(synced.destinations.size)
+      Result.success(
+        StripeSyncResult(
+          syncedCount = synced.destinations.size,
+          connectedAccountConfigured = synced.connectedAccountConfigured,
+        ),
+      )
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.WRITE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun requestStripeConnectRedirect(accountEmail: String?): Result<StripeRedirectResponse> {
+    return try {
+      requireUserId()
+      val cleanEmail = accountEmail?.trim()?.takeIf { it.isNotEmpty() }
+      if (cleanEmail != null) {
+        require(cleanEmail.length <= 120 && EMAIL_REGEX.matches(cleanEmail)) {
+          "Enter a valid Stripe account email address."
+        }
+        require(!SensitiveInputValidator.containsDisallowedSensitiveData(cleanEmail)) {
+          "Email field cannot contain secret keys or payment credentials."
+        }
+      }
+      val backend = billingClient?.takeIf { it.isStripeRedirectAvailable() }
+        ?: throw IllegalStateException(
+          "Configure STRIPE_BACKED_URL or OISTARS_BACKEND_URL in AI Studio Secrets to launch Stripe Connect.",
+        )
+      backend.requestStripeRedirectLink(accountEmail = cleanEmail)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
       Result.failure(e)
     }
   }
@@ -674,10 +751,31 @@ class OistarsRepository(
         require(SensitiveInputValidator.isValidStripeExternalAccountId(cleanStripeExtId)) {
           "Stripe external account ID must start with ba_, card_, or acct_."
         }
+      } else if (railType == PayoutRailType.STRIPE) {
+        throw IllegalArgumentException(
+          "Stripe destination requires an account ID (ba_*, card_*, or acct_*).",
+        )
+      }
+
+      if (billingClient?.isConfigured() == true &&
+        (railType == PayoutRailType.STRIPE || cleanStripeExtId != null) &&
+        cleanStripeExtId != null
+      ) {
+        billingClient.linkStripeDestination(
+          destinationId = destinationId,
+          stripeExternalAccountId = cleanStripeExtId,
+          label = cleanLabel,
+          institutionName = cleanInstitution,
+          last4 = cleanLast4,
+          routingHint = routingHint?.trim()?.take(32)?.takeIf { it.isNotEmpty() },
+          currency = currency.name,
+          primaryDefault = false,
+        ).getOrThrow()
       }
 
       val docRef = db.collection("users").document(uid).collection("payout_destinations").document(destinationId)
       docPath = docRef.path
+      val cleanHint = routingHint?.trim()?.take(32)?.takeIf { it.isNotEmpty() }
       val updates =
         mutableMapOf<String, Any>(
           "label" to cleanLabel,
@@ -687,9 +785,9 @@ class OistarsRepository(
           "currency" to currency.name,
           "verificationStatus" to verificationStatus.name,
           "updatedAt" to FieldValue.serverTimestamp(),
+          "routingHint" to (cleanHint ?: FieldValue.delete()),
+          "stripeExternalAccountId" to (cleanStripeExtId ?: FieldValue.delete()),
         )
-      routingHint?.trim()?.take(32)?.takeIf { it.isNotEmpty() }?.let { updates["routingHint"] = it }
-      cleanStripeExtId?.let { updates["stripeExternalAccountId"] = it }
       docRef.update(updates).await()
       Result.success(Unit)
     } catch (e: CancellationException) {
@@ -777,14 +875,41 @@ class OistarsRepository(
               resolvedStatus = TransactionStatus.PENDING
             }
           }
-          (txType == TransactionType.PAYOUT || txType == TransactionType.BILLING_SETTLEMENT) && destination != null -> {
-            val payoutResult = billingClient.createPayout(
+          (txType == TransactionType.PAYOUT || txType == TransactionType.BILLING_SETTLEMENT) &&
+            destination != null &&
+            destination.isStripeLinked -> {
+            val initialAttempt = billingClient.createPayout(
               amountCents = amountCents,
               currency = currency.name,
               destinationId = destination.id,
               description = cleanTitle,
               idempotencyKey = idempotencyKey,
-            ).getOrThrow()
+            )
+            val payoutResult = if (
+              initialAttempt.isFailure &&
+              initialAttempt.exceptionOrNull()?.message?.contains("not found", ignoreCase = true) == true &&
+              !destination.stripeExternalAccountId.isNullOrBlank()
+            ) {
+              billingClient.linkStripeDestination(
+                destinationId = destination.id,
+                stripeExternalAccountId = destination.stripeExternalAccountId,
+                label = destination.label,
+                institutionName = destination.institutionName,
+                last4 = destination.accountLast4,
+                routingHint = destination.routingHint,
+                currency = destination.currencyEnum.name,
+                primaryDefault = destination.primaryDefault,
+              ).getOrThrow()
+              billingClient.createPayout(
+                amountCents = amountCents,
+                currency = currency.name,
+                destinationId = destination.id,
+                description = cleanTitle,
+                idempotencyKey = UUID.randomUUID().toString(),
+              ).getOrThrow()
+            } else {
+              initialAttempt.getOrThrow()
+            }
             remotePayoutId = payoutResult.payoutId
             resolvedStatus = when (payoutResult.status) {
               "paid" -> TransactionStatus.COMPLETED
@@ -1249,5 +1374,6 @@ class OistarsRepository(
     const val ING_DESTINATION_DOC_ID = "ing_bank_nv_2146"
     const val RAIL_SEED_PREFS = "oistars_rail_seeds"
     const val ING_SEED_PREFIX = "ing_nv_2146_seeded_"
+    val EMAIL_REGEX = Regex("^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$")
   }
 }

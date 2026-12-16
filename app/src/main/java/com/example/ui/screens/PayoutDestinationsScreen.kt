@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Add
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Sync
@@ -39,9 +41,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,9 +59,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.PayoutDestination
+import com.example.data.model.SensitiveInputValidator
 import com.example.data.model.VerificationStatus
 import com.example.ui.state.UiState
 
@@ -61,9 +71,12 @@ import com.example.ui.state.UiState
 fun PayoutDestinationsScreen(
   destinationsState: UiState<List<PayoutDestination>>,
   isBackendConfigured: Boolean = false,
+  isStripeRedirectConfigured: Boolean = isBackendConfigured,
+  defaultStripeEmail: String = "",
   onAddDestination: () -> Unit,
   onLinkStripeDestination: () -> Unit = onAddDestination,
   onSyncStripeDestinations: () -> Unit = {},
+  onOpenStripeAccount: (String?) -> Unit = {},
   onEditDestination: (PayoutDestination) -> Unit,
   onSetPrimary: (PayoutDestination) -> Unit,
   onDeleteDestination: (PayoutDestination) -> Unit,
@@ -206,6 +219,16 @@ fun PayoutDestinationsScreen(
         // Stripe Connect Payout Rail Banner
         item {
           val stripeLinkedCount = destinations.count { it.isStripeLinked }
+          var stripeAccountEmail by rememberSaveable { mutableStateOf(defaultStripeEmail) }
+          var hasEditedEmail by rememberSaveable { mutableStateOf(false) }
+          var stripeEmailError by rememberSaveable { mutableStateOf<String?>(null) }
+
+          LaunchedEffect(defaultStripeEmail) {
+            if (!hasEditedEmail && stripeAccountEmail.isBlank() && defaultStripeEmail.isNotBlank()) {
+              stripeAccountEmail = defaultStripeEmail
+            }
+          }
+
           Surface(
             shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -230,8 +253,10 @@ fun PayoutDestinationsScreen(
                   Text(
                     text = if (isBackendConfigured) {
                       "Live Stripe Gateway connected · $stripeLinkedCount linked account(s)"
+                    } else if (isStripeRedirectConfigured) {
+                      "STRIPE_BACKED_URL configured · Ready to redirect to Stripe Connect"
                     } else {
-                      "Ledger Sync Mode · Link a Stripe ba_*/card_* account or configure OISTARS_BACKEND_URL"
+                      "Ledger Sync Mode · Link a Stripe ba_*/card_* account or configure STRIPE_BACKED_URL"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -239,16 +264,22 @@ fun PayoutDestinationsScreen(
                 }
                 Surface(
                   shape = CircleShape,
-                  color = if (isBackendConfigured) {
+                  color = if (isBackendConfigured || isStripeRedirectConfigured) {
                     MaterialTheme.colorScheme.tertiaryContainer
                   } else {
                     MaterialTheme.colorScheme.secondaryContainer
                   },
                 ) {
                   Text(
-                    text = if (isBackendConfigured) "STRIPE LIVE" else "STRIPE READY",
+                    text = if (isBackendConfigured) {
+                      "STRIPE LIVE"
+                    } else if (isStripeRedirectConfigured) {
+                      "STRIPE REDIRECT"
+                    } else {
+                      "STRIPE READY"
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (isBackendConfigured) {
+                    color = if (isBackendConfigured || isStripeRedirectConfigured) {
                       MaterialTheme.colorScheme.tertiary
                     } else {
                       MaterialTheme.colorScheme.onSecondaryContainer
@@ -257,6 +288,22 @@ fun PayoutDestinationsScreen(
                   )
                 }
               }
+
+              OutlinedTextField(
+                value = stripeAccountEmail,
+                onValueChange = {
+                  hasEditedEmail = true
+                  stripeAccountEmail = it.take(120)
+                  stripeEmailError = null
+                },
+                label = { Text("Stripe Account Email (for redirect)") },
+                placeholder = { Text("account@example.com") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                isError = stripeEmailError != null,
+                supportingText = stripeEmailError?.let { err -> { Text(err) } },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("stripe_redirect_email_input"),
+              )
 
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(
@@ -277,6 +324,22 @@ fun PayoutDestinationsScreen(
                     Text("Sync")
                   }
                 }
+              }
+
+              Button(
+                onClick = {
+                  val clean = stripeAccountEmail.trim().takeIf { it.isNotEmpty() }
+                  if (clean != null && (!STRIPE_EMAIL_PATTERN.matches(clean) || SensitiveInputValidator.containsDisallowedSensitiveData(clean))) {
+                    stripeEmailError = "Enter a valid Stripe account email address."
+                  } else {
+                    onOpenStripeAccount(clean)
+                  }
+                },
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("open_stripe_redirect_button"),
+              ) {
+                Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Open Stripe Account")
               }
             }
           }
@@ -485,3 +548,5 @@ private fun PayoutDestinationCard(
     }
   }
 }
+
+private val STRIPE_EMAIL_PATTERN = Regex("^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$")

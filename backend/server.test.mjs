@@ -42,9 +42,16 @@ function invokeApp(app, { method = "GET", url = "/", headers = {}, body = "" } =
   });
 }
 
-function buildTestHarness({ secretKey = "sk_test_mock_server_only", webhookSecret = "whsec_test_123" } = {}) {
+function buildTestHarness({
+  secretKey = "sk_test_mock_server_only",
+  webhookSecret = "whsec_test_123",
+  stripeBackedUrl = "https://stripe-backed.oistars.example",
+  detailsSubmitted = false,
+  overrideRedirectUrl = null,
+} = {}) {
   const store = createInMemoryBillingStore({ defaultDailyLimitCents: 100_000 });
   const stripeCalls = [];
+  let submittedState = detailsSubmitted;
 
   const mockFetch = async (targetUrl, init = {}) => {
     stripeCalls.push({ targetUrl, method: init.method, headers: init.headers, body: init.body });
@@ -66,6 +73,50 @@ function buildTestHarness({ secretKey = "sk_test_mock_server_only", webhookSecre
         JSON.stringify({
           available: [{ amount: 250000, currency: "usd" }],
           pending: [{ amount: 15000, currency: "usd" }],
+        }),
+        { status: 200 },
+      );
+    }
+    if (path === "/v1/accounts" && init.method === "POST") {
+      const bodyParams = new URLSearchParams(String(init.body || ""));
+      return new Response(
+        JSON.stringify({
+          id: "acct_express_901",
+          email: bodyParams.get("email") || null,
+          details_submitted: submittedState,
+          payouts_enabled: submittedState,
+        }),
+        { status: 200 },
+      );
+    }
+    if (path.match(/^\/v1\/accounts\/[^/]+$/) && init.method === "GET") {
+      const accountId = path.split("/")[3];
+      return new Response(
+        JSON.stringify({
+          id: accountId,
+          type: accountId.startsWith("acct_std_") ? "standard" : "express",
+          email: "joeyleskantelt1@gmail.com",
+          details_submitted: submittedState,
+          payouts_enabled: submittedState,
+        }),
+        { status: 200 },
+      );
+    }
+    if (path === "/v1/account_links" && init.method === "POST") {
+      return new Response(
+        JSON.stringify({
+          object: "account_link",
+          url: overrideRedirectUrl || "https://connect.stripe.com/setup/e/acct_express_901/onboard_xyz",
+          expires_at: 1790003600,
+        }),
+        { status: 200 },
+      );
+    }
+    if (path.match(/^\/v1\/accounts\/[^/]+\/login_links$/) && init.method === "POST") {
+      return new Response(
+        JSON.stringify({
+          object: "login_link",
+          url: overrideRedirectUrl || "https://connect.stripe.com/express/acct_express_901/login_abc",
         }),
         { status: 200 },
       );
@@ -150,10 +201,18 @@ function buildTestHarness({ secretKey = "sk_test_mock_server_only", webhookSecre
     stripeClient,
     store,
     publishableKey: "pk_test_public_only",
+    stripeBackedUrl,
     maxSinglePayoutCents: 60_000,
   });
 
-  return { app, store, stripeCalls };
+  return {
+    app,
+    store,
+    stripeCalls,
+    setSubmittedState(next) {
+      submittedState = Boolean(next);
+    },
+  };
 }
 
 test("rejects unauthenticated requests with 401", async () => {
@@ -452,4 +511,137 @@ test("links tokenized Stripe external account, syncs destinations, and routes pa
   });
   assert.equal(badRes.statusCode, 400);
 });
+
+test("mints authenticated Stripe Connect onboarding and Express login redirect URLs via STRIPE_BACKED_URL", async () => {
+  const { app, store, stripeCalls, setSubmittedState } = buildTestHarness({
+    stripeBackedUrl: "https://stripe-backed.oistars.example",
+    detailsSubmitted: false,
+  });
+
+  // Unauthenticated caller must be rejected
+  const unauthRes = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/stripe/connect/redirect",
+    headers: { "Idempotency-Key": "idem_redirect_0" },
+    body: JSON.stringify({ accountEmail: "joeyleskantelt1@gmail.com" }),
+  });
+  assert.equal(unauthRes.statusCode, 401);
+
+  // Invalid email format rejected
+  const badEmailRes = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/stripe/connect/redirect",
+    headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_redirect_bad_email" },
+    body: JSON.stringify({ accountEmail: "not-an-email" }),
+  });
+  assert.equal(badEmailRes.statusCode, 400);
+
+  // Valid onboarding redirect provisions user-bound Express account and uses server STRIPE_BACKED_URL for return_url
+  const onboardRes = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/stripe/connect/redirect",
+    headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_redirect_1" },
+    body: JSON.stringify({ accountEmail: "joeyleskantelt1@gmail.com" }),
+  });
+  assert.equal(onboardRes.statusCode, 200);
+  assert.equal(onboardRes.json.stripeAccountId, "acct_express_901");
+  assert.equal(onboardRes.json.accountEmail, "joeyleskantelt1@gmail.com");
+  assert.equal(onboardRes.json.linkType, "account_onboarding");
+  assert.equal(
+    onboardRes.json.redirectUrl,
+    "https://connect.stripe.com/setup/e/acct_express_901/onboard_xyz",
+  );
+  assert.equal(await store.getConnectedAccountId("alice_1"), "acct_express_901");
+
+  const accountLinkCall = stripeCalls.find((c) => c.targetUrl.endsWith("/v1/account_links"));
+  assert.ok(accountLinkCall);
+  const linkBody = new URLSearchParams(String(accountLinkCall.body || ""));
+  assert.equal(linkBody.get("return_url"), "https://stripe-backed.oistars.example/stripe/return");
+  assert.equal(linkBody.get("refresh_url"), "https://stripe-backed.oistars.example/stripe/refresh");
+
+  // Once onboarded (detailsSubmitted = true), subsequent requests mint an Express login link
+  setSubmittedState(true);
+  const loginRes = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/stripe/connect/redirect",
+    headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_redirect_2" },
+    body: JSON.stringify({ accountEmail: "joeyleskantelt1@gmail.com" }),
+  });
+  assert.equal(loginRes.statusCode, 200);
+  assert.equal(loginRes.json.linkType, "express_login");
+  assert.equal(
+    loginRes.json.redirectUrl,
+    "https://connect.stripe.com/express/acct_express_901/login_abc",
+  );
+  assert.ok(store.getAuditLogsForUser("alice_1").some((a) => a.action === "STRIPE_CONNECT_REDIRECT_ISSUED"));
+});
+
+test("blocks untrusted non-Stripe redirect URLs returned by upstream gateway", async () => {
+  const { app } = buildTestHarness({
+    stripeBackedUrl: "https://stripe-backed.oistars.example",
+    overrideRedirectUrl: "https://evil-phishing.example.com/login",
+  });
+  const res = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/stripe/connect/redirect",
+    headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_redirect_evil" },
+    body: JSON.stringify({ accountEmail: "joeyleskantelt1@gmail.com" }),
+  });
+  assert.equal(res.statusCode, 502);
+  assert.ok(res.json.error.includes("untrusted"));
+});
+
+test("routes payouts to linked acct_* destination via Stripe-Account header without invalid destination param", async () => {
+  const { app, stripeCalls } = buildTestHarness();
+
+  const linkAcct = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/payout-destinations/stripe",
+    headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_link_acct_1" },
+    body: JSON.stringify({
+      stripeExternalAccountId: "acct_express_partner9",
+      label: "Stripe Partner Express",
+      last4: "4411",
+      currency: "USD",
+    }),
+  });
+  assert.equal(linkAcct.statusCode, 201);
+
+  const payoutRes = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/payouts",
+    headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_payout_acct_1" },
+    body: JSON.stringify({
+      amountCents: 12_500,
+      currency: "USD",
+      destinationId: linkAcct.json.destinationId,
+      description: "Express account payout",
+    }),
+  });
+  assert.equal(payoutRes.statusCode, 201);
+
+  const payoutCall = stripeCalls.find((c) => c.targetUrl.endsWith("/v1/payouts"));
+  assert.ok(payoutCall);
+  assert.equal(payoutCall.headers["Stripe-Account"], "acct_express_partner9");
+  const sentParams = new URLSearchParams(String(payoutCall.body || ""));
+  assert.equal(sentParams.get("destination"), null);
+});
+
+test("redirects onboarded standard Connect accounts to dashboard.stripe.com without calling express login_links", async () => {
+  const { app, store, stripeCalls } = buildTestHarness({ detailsSubmitted: true });
+  await store.setConnectedAccountId("alice_1", "acct_std_991");
+
+  const res = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/stripe/connect/redirect",
+    headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_std_dash_1" },
+    body: JSON.stringify({ accountEmail: "joeyleskantelt1@gmail.com" }),
+  });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json.linkType, "standard_dashboard");
+  assert.equal(res.json.redirectUrl, "https://dashboard.stripe.com/");
+  assert.equal(stripeCalls.some((c) => c.targetUrl.includes("/login_links")), false);
+});
+
+
 

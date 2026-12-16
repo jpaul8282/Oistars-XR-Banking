@@ -28,6 +28,28 @@ function encodeFormBody(params) {
   return form.toString();
 }
 
+export function validateStripeHostedUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    throw new StripeGatewayError("Missing redirect URL from Stripe.", 502, "invalid_stripe_redirect_url");
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new StripeGatewayError("Malformed redirect URL from Stripe.", 502, "invalid_stripe_redirect_url");
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isStripeHost = host === "stripe.com" || host.endsWith(".stripe.com");
+  if (parsed.protocol !== "https:" || !isStripeHost || parsed.username || parsed.password) {
+    throw new StripeGatewayError(
+      "Blocked untrusted non-Stripe redirect URL from upstream gateway.",
+      502,
+      "invalid_stripe_redirect_url",
+    );
+  }
+  return parsed.toString();
+}
+
 export function createStripeClient({
   secretKey,
   webhookSecret = "",
@@ -132,7 +154,7 @@ export function createStripeClient({
           destination_id: destinationId,
         },
       };
-      if (stripeExternalAccountId) {
+      if (stripeExternalAccountId && /^(ba|card)_/.test(stripeExternalAccountId)) {
         params.destination = stripeExternalAccountId;
       }
       const payout = await requestStripe("POST", "/payouts", {
@@ -145,7 +167,7 @@ export function createStripeClient({
         amountCents: payout.amount,
         currency: String(payout.currency || currency).toUpperCase(),
         status: payout.status,
-        destination: payout.destination || stripeExternalAccountId || null,
+        destination: payout.destination || params.destination || null,
         arrivalDate: payout.arrival_date ?? null,
       };
     },
@@ -174,7 +196,7 @@ export function createStripeClient({
     async createExternalAccount({ stripeAccount, externalAccountToken, defaultForCurrency = false }) {
       if (!stripeAccount) {
         throw new StripeGatewayError(
-          "STRIPE_DEFAULT_CONNECTED_ACCOUNT_ID must be configured to attach tokenized external accounts.",
+          "Connect a Stripe account or configure STRIPE_DEFAULT_CONNECTED_ACCOUNT_ID to attach tokenized bank accounts (btok_*).",
           400,
           "connected_account_required",
         );
@@ -198,6 +220,74 @@ export function createStripeClient({
         currency: String(acc.currency || "usd").toUpperCase(),
         defaultForCurrency: Boolean(acc.default_for_currency),
         status: "VERIFIED",
+      };
+    },
+
+    async createConnectAccount({ email = null, uid, idempotencyKey = null } = {}) {
+      const params = {
+        type: "express",
+        "capabilities[transfers][requested]": "true",
+        metadata: {
+          firebase_uid: uid,
+        },
+      };
+      if (email) {
+        params.email = email;
+      }
+      const acc = await requestStripe("POST", "/accounts", {
+        idempotencyKey,
+        params,
+      });
+      return {
+        id: acc.id,
+        type: acc.type || "express",
+        email: acc.email || email || null,
+        detailsSubmitted: Boolean(acc.details_submitted),
+        payoutsEnabled: Boolean(acc.payouts_enabled),
+      };
+    },
+
+    async retrieveConnectAccount({ stripeAccount }) {
+      const acc = await requestStripe("GET", `/accounts/${encodeURIComponent(stripeAccount)}`);
+      return {
+        id: acc.id,
+        type: acc.type || "express",
+        email: acc.email || null,
+        detailsSubmitted: Boolean(acc.details_submitted),
+        payoutsEnabled: Boolean(acc.payouts_enabled),
+      };
+    },
+
+    async createAccountLink({ stripeAccount, returnUrl, refreshUrl, idempotencyKey = null }) {
+      const link = await requestStripe("POST", "/account_links", {
+        idempotencyKey,
+        params: {
+          account: stripeAccount,
+          return_url: returnUrl,
+          refresh_url: refreshUrl,
+          type: "account_onboarding",
+        },
+      });
+      return {
+        url: validateStripeHostedUrl(link.url),
+        expiresAt: link.expires_at ?? null,
+        linkType: "account_onboarding",
+      };
+    },
+
+    async createLoginLink({ stripeAccount, idempotencyKey = null }) {
+      const link = await requestStripe(
+        "POST",
+        `/accounts/${encodeURIComponent(stripeAccount)}/login_links`,
+        {
+          idempotencyKey,
+          params: {},
+        },
+      );
+      return {
+        url: validateStripeHostedUrl(link.url),
+        expiresAt: null,
+        linkType: "express_login",
       };
     },
 

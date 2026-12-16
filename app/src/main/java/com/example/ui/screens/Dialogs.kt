@@ -413,9 +413,9 @@ fun PayoutDestinationDialog(
           ) {
             Text(
               text = if (isBackendConfigured) {
-                "Live Stripe Billing Gateway connected. Enter a Stripe external account (ba_*/card_*) or bank token (btok_*) to route payouts directly via Stripe."
+                "Live Stripe Billing Gateway connected. Enter a Stripe external account (ba_*/card_*/acct_*) or bank token (btok_*) to route payouts directly via Stripe."
               } else {
-                "Enter a tokenized Stripe external account (ba_*/card_*) + last 4 digits. Set OISTARS_BACKEND_URL & Stripe keys in Secrets to route live transfers."
+                "Enter a tokenized Stripe external account (ba_*/card_*/acct_*) + last 4 digits. Set STRIPE_BACKED_URL or OISTARS_BACKEND_URL & Stripe keys in Secrets to route live transfers."
               },
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -438,7 +438,7 @@ fun PayoutDestinationDialog(
             value = last4,
             onValueChange = { raw ->
               val alphanumeric = raw.filter { ch -> ch.isLetterOrDigit() }.uppercase()
-              last4 = if (alphanumeric.length > 5) alphanumeric.takeLast(4) else alphanumeric.take(4)
+              last4 = if (alphanumeric.length > 4) alphanumeric.takeLast(4) else alphanumeric
               errorText = null
             },
             label = { Text("Last 4") },
@@ -508,7 +508,11 @@ fun PayoutDestinationDialog(
           val isExternalIdInput = rail == PayoutRailType.STRIPE &&
             SensitiveInputValidator.isValidStripeExternalAccountId(trimmedStripeInput)
 
-          if (rail == PayoutRailType.STRIPE && trimmedStripeInput.isNotEmpty()) {
+          if (rail == PayoutRailType.STRIPE) {
+            if (trimmedStripeInput.isEmpty()) {
+              errorText = "Enter a Stripe ID (ba_*, card_*, acct_*) or bank token (btok_*)."
+              return@Button
+            }
             if (SensitiveInputValidator.containsDisallowedSensitiveData(trimmedStripeInput)) {
               errorText = "Never enter Stripe secret keys (sk_*/rk_*), raw cards, or raw IBANs."
               return@Button
@@ -522,7 +526,7 @@ fun PayoutDestinationDialog(
               return@Button
             }
             if (isTokenInput && !isBackendConfigured) {
-              errorText = "Configure OISTARS_BACKEND_URL to attach a btok_* token via Stripe."
+              errorText = "Configure STRIPE_BACKED_URL or OISTARS_BACKEND_URL to attach a btok_* token via Stripe."
               return@Button
             }
           }
