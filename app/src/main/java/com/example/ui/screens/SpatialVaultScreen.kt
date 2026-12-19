@@ -83,6 +83,7 @@ import com.example.data.model.formatCents
 import com.example.data.network.FxRatesSnapshot
 import com.example.data.network.IngAccount
 import com.example.data.network.IngBalance
+import com.example.notifications.TreasuryAlert
 import com.example.security.AegisPosture
 import com.example.security.AegisPostureLevel
 import com.example.ui.state.UiState
@@ -117,6 +118,10 @@ fun SpatialVaultScreen(
   isLoadingFxRates: Boolean = false,
   fxErrorMessage: String? = null,
   onRefreshFxRates: () -> Unit = {},
+  onOpenFxConverter: (fromCurrency: String, toCurrency: String) -> Unit = { _, _ -> },
+  activeAlerts: List<TreasuryAlert> = emptyList(),
+  notificationsEnabled: Boolean = true,
+  onRequestNotificationPermission: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val currency = profile?.currencyEnum ?: CurrencyCode.USD
@@ -395,6 +400,57 @@ fun SpatialVaultScreen(
           }
         }
 
+        // Unified Local Alerts Banner (Cap Warnings, Due Schedules, FX Target Hits)
+        if (activeAlerts.isNotEmpty()) {
+          item {
+            val hasCritical = activeAlerts.any { it.isCritical }
+            val alertAccent = if (hasCritical) MaterialTheme.colorScheme.error else VaultGold
+            Surface(
+              shape = MaterialTheme.shapes.large,
+              color = if (hasCritical) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+              border = BorderStroke(1.2.dp, alertAccent.copy(alpha = 0.65f)),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("treasury_alerts_banner"),
+            ) {
+              Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                      text = "${activeAlerts.size} active treasury alert(s)",
+                      style = MaterialTheme.typography.titleSmall,
+                      fontWeight = FontWeight.SemiBold,
+                      color = if (hasCritical) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                      text = activeAlerts.take(3).joinToString(" • ") { it.title },
+                      style = MaterialTheme.typography.bodySmall,
+                      color = if (hasCritical) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  if (!notificationsEnabled) {
+                    OutlinedButton(
+                      onClick = onRequestNotificationPermission,
+                      modifier = Modifier
+                        .height(48.dp)
+                        .testTag("enable_alerts_permission_button"),
+                    ) {
+                      Text("Notify")
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
         // Unified 3D Spatial Cockpit with interactive layer toggles & guided camera presets
         item {
           SpatialCockpit3DView(
@@ -427,6 +483,7 @@ fun SpatialVaultScreen(
             isLoadingFxRates = isLoadingFxRates,
             fxErrorMessage = fxErrorMessage,
             onRefreshFxRates = onRefreshFxRates,
+            onOpenFxConverter = onOpenFxConverter,
           )
         }
 

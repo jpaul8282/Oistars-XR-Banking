@@ -156,6 +156,9 @@ fun SpatialXrDashboardSubspace(
   ingAccounts: List<IngAccount> = emptyList(),
   ingBalances: List<IngBalance> = emptyList(),
   selectedIngAccountId: String? = null,
+  onOpenApprovals: () -> Unit = { onSelectSection(AppSection.PAYOUT_RAILS) },
+  onOpenIngReporting: () -> Unit = { onSelectSection(AppSection.PAYOUT_RAILS) },
+  onOpenFxConverter: (fromCurrency: String, toCurrency: String) -> Unit = { _, _ -> },
   activeCenterContent: @Composable (Modifier) -> Unit,
 ) {
   val defaultCurrency = profile?.currencyEnum ?: CurrencyCode.USD
@@ -484,6 +487,9 @@ fun SpatialXrDashboardSubspace(
               ingAccounts = ingAccounts,
               ingBalances = ingBalances,
               selectedIngAccountId = selectedIngAccountId,
+              onOpenApprovals = onOpenApprovals,
+              onOpenIngReporting = onOpenIngReporting,
+              onOpenFxConverter = onOpenFxConverter,
               modifier = Modifier.padding(innerPadding),
             )
           } else {
@@ -747,6 +753,9 @@ fun SpatialFinancialGraphsPanelContent(
   ingAccounts: List<IngAccount> = emptyList(),
   ingBalances: List<IngBalance> = emptyList(),
   selectedIngAccountId: String? = null,
+  onOpenApprovals: () -> Unit = {},
+  onOpenIngReporting: () -> Unit = {},
+  onOpenFxConverter: (fromCurrency: String, toCurrency: String) -> Unit = { _, _ -> },
   modifier: Modifier = Modifier,
 ) {
   LazyColumn(
@@ -802,6 +811,9 @@ fun SpatialFinancialGraphsPanelContent(
           isLoadingFxRates = isLoadingFxRates,
           fxErrorMessage = fxErrorMessage,
           onRefreshFxRates = onRefreshFxRates,
+          onOpenApprovals = onOpenApprovals,
+          onOpenIngReporting = onOpenIngReporting,
+          onOpenFxConverter = onOpenFxConverter,
         )
 
         XrGraphLens.INCOME_EXPENSE -> SpatialIncomeExpenseTrendChart3D(

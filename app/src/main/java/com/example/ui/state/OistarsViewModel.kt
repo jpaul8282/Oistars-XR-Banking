@@ -37,6 +37,7 @@ import com.example.data.network.IngStatementFormat
 import com.example.data.network.IngStatementMessagesResponse
 import com.example.data.network.IngTransaction
 import com.example.data.network.IngTransactionV2
+import com.example.ui.screens.PayoutWorkspaceTab
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -98,6 +99,9 @@ class OistarsViewModel(
 
   private val _selectedSection = MutableStateFlow(AppSection.SPATIAL_VAULT)
   val selectedSection: StateFlow<AppSection> = _selectedSection.asStateFlow()
+
+  private val _selectedPayoutTab = MutableStateFlow(PayoutWorkspaceTab.RAILS)
+  val selectedPayoutTab: StateFlow<PayoutWorkspaceTab> = _selectedPayoutTab.asStateFlow()
 
   private val _selectedBlockId = MutableStateFlow<String?>(null)
   val selectedBlockId: StateFlow<String?> = _selectedBlockId.asStateFlow()
@@ -196,6 +200,15 @@ class OistarsViewModel(
 
   fun selectSection(section: AppSection) {
     _selectedSection.value = section
+  }
+
+  fun selectPayoutTab(tab: PayoutWorkspaceTab) {
+    _selectedPayoutTab.value = tab
+  }
+
+  fun openPayoutTab(tab: PayoutWorkspaceTab) {
+    _selectedPayoutTab.value = tab
+    _selectedSection.value = AppSection.PAYOUT_RAILS
   }
 
   fun selectBlock(blockId: String?) {
@@ -376,6 +389,7 @@ class OistarsViewModel(
     category: String,
     note: String?,
     status: TransactionStatus = TransactionStatus.COMPLETED,
+    targetAmountCents: Long? = null,
   ) = runAction("${txType.label} recorded") {
     repository.executeFinancialTransaction(
       title = title,
@@ -388,6 +402,7 @@ class OistarsViewModel(
       category = category,
       note = note,
       status = status,
+      targetAmountCents = targetAmountCents,
     )
   }
 

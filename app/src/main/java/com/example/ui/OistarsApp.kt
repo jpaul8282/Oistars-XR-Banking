@@ -1,10 +1,14 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -96,14 +100,18 @@ import com.example.data.model.PayoutRailType
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.network.BillingBackendClient
+import com.example.notifications.FxRateAlertStore
+import com.example.notifications.TreasuryAlertsManager
 import com.example.security.AegisDecision
 import com.example.security.AegisSecurityLayer
 import com.example.security.AegisVerdict
 import com.example.ui.screens.BeneficiaryEditorDialog
 import com.example.ui.screens.BlockEditorDialog
 import com.example.ui.screens.ExecuteTransactionDialog
+import com.example.ui.screens.FxConverterDialog
 import com.example.ui.screens.PayoutDestinationDialog
 import com.example.ui.screens.PayoutDestinationsScreen
+import com.example.ui.screens.PayoutWorkspaceTab
 import com.example.ui.screens.ProfileSettingsScreen
 import com.example.ui.screens.ScheduleTransferDialog
 import com.example.ui.screens.SpatialVaultScreen
@@ -172,6 +180,7 @@ private fun OistarsAuthenticatedShell(
   )
 
   val selectedSection by viewModel.selectedSection.collectAsStateWithLifecycle()
+  val selectedPayoutTab by viewModel.selectedPayoutTab.collectAsStateWithLifecycle()
   val selectedBlockId by viewModel.selectedBlockId.collectAsStateWithLifecycle()
   val actionMessage by viewModel.actionMessage.collectAsStateWithLifecycle()
   val profileState by viewModel.userProfileState.collectAsStateWithLifecycle()
@@ -226,6 +235,9 @@ private fun OistarsAuthenticatedShell(
     backgroundedSincePause = false
   }
 
+  var hasNotificationPerm by remember {
+    mutableStateOf(TreasuryAlertsManager.hasNotificationPermission(context))
+  }
   val lifecycleOwner = LocalLifecycleOwner.current
   DisposableEffect(lifecycleOwner, biometricGateRequired, autoLockTimeout) {
     val observer = LifecycleEventObserver { _, event ->
@@ -238,6 +250,7 @@ private fun OistarsAuthenticatedShell(
         Lifecycle.Event.ON_RESUME -> {
           val now = System.currentTimeMillis()
           nowEpochMs = now
+          hasNotificationPerm = TreasuryAlertsManager.hasNotificationPermission(context)
           if (biometricGateRequired && isVaultUnlocked && backgroundedSincePause) {
             if (SessionSecurityManager.shouldAutoLock(lastActiveEpochMs, now, autoLockTimeout, returnedFromBackground = true)) {
               lockSessionNow()
@@ -310,6 +323,43 @@ private fun OistarsAuthenticatedShell(
   var scheduleInitialBeneficiary by remember { mutableStateOf<Beneficiary?>(null) }
   var showBeneficiaryDialog by remember { mutableStateOf(false) }
   var inspectingTx by remember { mutableStateOf<BankTransaction?>(null) }
+  var showFxConverterDialog by remember { mutableStateOf(false) }
+  var fxConverterFrom by remember { mutableStateOf(defaultCurrency.name) }
+  var fxConverterTo by remember {
+    mutableStateOf(if (defaultCurrency.name == "EUR") "USD" else "EUR")
+  }
+  var fxRateAlerts by remember(uid) {
+    mutableStateOf(FxRateAlertStore.loadAlerts(context, uid))
+  }
+  val notificationPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    hasNotificationPerm = granted
+  }
+  val activeTreasuryAlerts = remember(
+    blocks,
+    transactions,
+    schedules,
+    fxRatesState.snapshot,
+    fxRateAlerts,
+  ) {
+    TreasuryAlertsManager.evaluateTreasuryAlerts(
+      blocks = blocks,
+      transactions = transactions,
+      schedules = schedules,
+      fxSnapshot = fxRatesState.snapshot,
+      fxAlerts = fxRateAlerts,
+    )
+  }
+  LaunchedEffect(activeTreasuryAlerts, profile?.payoutAlertsEnabled, hasNotificationPerm) {
+    if (profile?.payoutAlertsEnabled != false && hasNotificationPerm) {
+      TreasuryAlertsManager.dispatchNewLocalAlerts(
+        context = context,
+        userId = uid,
+        alerts = activeTreasuryAlerts,
+      )
+    }
+  }
 
   val pendingStripeRedirectUrl by viewModel.pendingStripeRedirectUrl.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
@@ -440,8 +490,8 @@ private fun OistarsAuthenticatedShell(
         ingAccounts = ingReportingState.accounts,
         ingBalances = ingReportingState.balances,
         selectedIngAccountId = ingReportingState.selectedAccountId,
-        onOpenApprovals = { viewModel.selectSection(AppSection.PAYOUT_RAILS) },
-        onOpenIngReporting = { viewModel.selectSection(AppSection.PAYOUT_RAILS) },
+        onOpenApprovals = { viewModel.openPayoutTab(PayoutWorkspaceTab.APPROVALS) },
+        onOpenIngReporting = { viewModel.openPayoutTab(PayoutWorkspaceTab.ING_REPORTING) },
         fxRatesSnapshot = fxRatesState.snapshot,
         isLoadingFxRates = fxRatesState.isLoading,
         fxErrorMessage = fxRatesState.errorMessage,
@@ -450,6 +500,18 @@ private fun OistarsAuthenticatedShell(
             baseCurrency = defaultCurrency,
             extraCurrencies = activeCurrencyCodes,
           )
+        },
+        onOpenFxConverter = { from, to ->
+          fxConverterFrom = from
+          fxConverterTo = to
+          showFxConverterDialog = true
+        },
+        activeAlerts = activeTreasuryAlerts,
+        notificationsEnabled = hasNotificationPerm,
+        onRequestNotificationPermission = {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+          }
         },
         modifier = contentModifier,
       )
@@ -567,6 +629,8 @@ private fun OistarsAuthenticatedShell(
           onReconcileIngAccount = { accountId ->
             viewModel.reconcileIngAccount(ledgerTransactions = transactions, accountId = accountId)
           },
+          externalTab = selectedPayoutTab,
+          onTabSelected = viewModel::selectPayoutTab,
           modifier = contentModifier,
         )
       }
@@ -581,6 +645,7 @@ private fun OistarsAuthenticatedShell(
           showTxDialog = true
         },
         onSelectTransaction = { tx -> inspectingTx = tx },
+        onExportMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
         modifier = contentModifier,
       )
 
@@ -716,6 +781,13 @@ private fun OistarsAuthenticatedShell(
       ingAccounts = ingReportingState.accounts,
       ingBalances = ingReportingState.balances,
       selectedIngAccountId = ingReportingState.selectedAccountId,
+      onOpenApprovals = { viewModel.openPayoutTab(PayoutWorkspaceTab.APPROVALS) },
+      onOpenIngReporting = { viewModel.openPayoutTab(PayoutWorkspaceTab.ING_REPORTING) },
+      onOpenFxConverter = { from, to ->
+        fxConverterFrom = from
+        fxConverterTo = to
+        showFxConverterDialog = true
+      },
       activeCenterContent = activeScreenContent,
     )
   } else {
@@ -998,62 +1070,117 @@ private fun OistarsAuthenticatedShell(
   }
 
   if (showTxDialog) {
+    val handleExecuteTx: (
+      String,
+      TransactionType,
+      Long,
+      CurrencyCode,
+      BankingBlock?,
+      BankingBlock?,
+      PayoutDestination?,
+      String,
+      String?,
+      TransactionStatus,
+      Long?,
+    ) -> Unit = { title, txType, cents, curr, src, dstBlock, destRail, cat, note, status, targetCents ->
+      val verdict = AegisSecurityLayer.evaluateTransaction(
+        title = title,
+        txType = txType,
+        amountCents = cents,
+        sourceBlock = src,
+        targetBlock = dstBlock,
+        destination = destRail,
+        note = note,
+        recentTransactions = transactions,
+        dailyPayoutLimitCents = profile?.dailyPayoutLimitCents ?: 2_500_000L,
+      )
+      AegisSecurityLayer.recordVerdict(
+        actionType = txType.name,
+        verdict = verdict,
+        summary = "$title (${verdict.riskScore}/100)",
+      )
+
+      val executeCall = {
+        viewModel.executeTransaction(
+          title = title,
+          txType = txType,
+          amountCents = cents,
+          currency = curr,
+          sourceBlock = src,
+          targetBlock = dstBlock,
+          destination = destRail,
+          category = cat,
+          note = note,
+          status = status,
+          targetAmountCents = targetCents,
+        )
+      }
+      when (verdict.decision) {
+        AegisDecision.BLOCK -> {
+          scope.launch {
+            snackbarHostState.showSnackbar(
+              "AEGIS blocked transaction: ${verdict.reasons.firstOrNull() ?: "Security policy triggered"}",
+            )
+          }
+        }
+        AegisDecision.CHALLENGE -> {
+          runWithBiometricGuard(
+            title = "AEGIS Step-Up · Risk ${verdict.riskScore}/100",
+            subtitle = verdict.reasons.firstOrNull() ?: "Verify biometric identity to authorize",
+            action = executeCall,
+          )
+        }
+        AegisDecision.ALLOW -> executeCall()
+      }
+    }
     ExecuteTransactionDialog(
       initialType = initialTxType,
       blocks = blocks,
       destinations = destinations,
       defaultCurrency = defaultCurrency,
       onDismiss = { showTxDialog = false },
+      fxRatesSnapshot = fxRatesState.snapshot,
       onExecute = { title, txType, cents, curr, src, dstBlock, destRail, cat, note, status ->
-        val verdict = AegisSecurityLayer.evaluateTransaction(
-          title = title,
-          txType = txType,
-          amountCents = cents,
-          sourceBlock = src,
-          targetBlock = dstBlock,
-          destination = destRail,
-          note = note,
-          recentTransactions = transactions,
-          dailyPayoutLimitCents = profile?.dailyPayoutLimitCents ?: 2_500_000L,
-        )
-        AegisSecurityLayer.recordVerdict(
-          actionType = txType.name,
-          verdict = verdict,
-          summary = "$title (${verdict.riskScore}/100)",
-        )
+        handleExecuteTx(title, txType, cents, curr, src, dstBlock, destRail, cat, note, status, null)
+      },
+      onExecuteWithFx = handleExecuteTx,
+    )
+  }
 
-        val executeCall = {
-          viewModel.executeTransaction(
-            title = title,
-            txType = txType,
-            amountCents = cents,
-            currency = curr,
-            sourceBlock = src,
-            targetBlock = dstBlock,
-            destination = destRail,
-            category = cat,
-            note = note,
-            status = status,
-          )
-        }
-        when (verdict.decision) {
-          AegisDecision.BLOCK -> {
-            scope.launch {
-              snackbarHostState.showSnackbar(
-                "AEGIS blocked transaction: ${verdict.reasons.firstOrNull() ?: "Security policy triggered"}",
-              )
-            }
-          }
-          AegisDecision.CHALLENGE -> {
-            runWithBiometricGuard(
-              title = "AEGIS Step-Up · Risk ${verdict.riskScore}/100",
-              subtitle = verdict.reasons.firstOrNull() ?: "Verify biometric identity to authorize",
-              action = executeCall,
-            )
-          }
-          AegisDecision.ALLOW -> executeCall()
+  if (showFxConverterDialog) {
+    FxConverterDialog(
+      initialFromCurrency = fxConverterFrom,
+      initialToCurrency = fxConverterTo,
+      fxSnapshot = fxRatesState.snapshot,
+      fxAlerts = fxRateAlerts,
+      canTransferBetweenBlocks = blocks.size >= 2,
+      onSaveAlert = { base, quote, direction, targetRate ->
+        fxRateAlerts = FxRateAlertStore.saveAlert(
+          context = context,
+          userId = uid,
+          baseCurrency = base,
+          quoteCurrency = quote,
+          direction = direction,
+          targetRate = targetRate,
+        )
+        scope.launch {
+          snackbarHostState.showSnackbar("FX alert set for $base/$quote ${direction.symbol} $targetRate")
         }
       },
+      onDeleteAlert = { alertId ->
+        fxRateAlerts = FxRateAlertStore.deleteAlert(context = context, userId = uid, alertId = alertId)
+      },
+      onOpenBlockTransfer = {
+        initialTxType = TransactionType.BLOCK_TRANSFER
+        showTxDialog = true
+      },
+      onRefreshFx = {
+        viewModel.refreshFxRates(
+          baseCurrency = defaultCurrency,
+          extraCurrencies = activeCurrencyCodes,
+        )
+      },
+      onDismiss = { showFxConverterDialog = false },
     )
   }
 

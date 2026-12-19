@@ -184,6 +184,7 @@ fun SpatialCockpit3DView(
   isLoadingFxRates: Boolean = false,
   fxErrorMessage: String? = null,
   onRefreshFxRates: () -> Unit = {},
+  onOpenFxConverter: (fromCurrency: String, toCurrency: String) -> Unit = { _, _ -> },
   modifier: Modifier = Modifier,
 ) {
   var activeLayers by remember(spatialGridEnabled, ingAccounts.isNotEmpty()) {
@@ -439,6 +440,11 @@ fun SpatialCockpit3DView(
           inspectedCurrencyCode = if (inspectedCurrencyCode == code) null else code
         },
         onRefreshFxRates = onRefreshFxRates,
+        onOpenFxConverter = { from ->
+          val target = currencyNodes.firstOrNull { it.currencyCode != from }?.currencyCode
+            ?: if (from == "EUR") "USD" else "EUR"
+          onOpenFxConverter(from, target)
+        },
       )
     }
 
@@ -976,6 +982,15 @@ fun SpatialCockpit3DView(
             allNodes = currencyNodes,
             isLoadingFx = isLoadingFxRates,
             onRefreshFx = onRefreshFxRates,
+            onOpenConverter = {
+              val target = if (inspectedCurrencyNode.currencyCode == defaultCurrency.name) {
+                currencyNodes.firstOrNull { it.currencyCode != defaultCurrency.name }?.currencyCode
+                  ?: if (defaultCurrency.name == "EUR") "USD" else "EUR"
+              } else {
+                defaultCurrency.name
+              }
+              onOpenFxConverter(inspectedCurrencyNode.currencyCode, target)
+            },
             onDismiss = { inspectedCurrencyCode = null },
           )
           inspectedIngAccount != null -> CockpitIngInspectorCard(
@@ -1488,6 +1503,7 @@ private fun CockpitFxTickerStrip(
   selectedCurrencyCode: String?,
   onSelectCurrency: (String) -> Unit,
   onRefreshFxRates: () -> Unit,
+  onOpenFxConverter: (fromCurrency: String) -> Unit = {},
 ) {
   val primaryColor = MaterialTheme.colorScheme.primary
   val outlineColor = MaterialTheme.colorScheme.outline
@@ -1615,6 +1631,20 @@ private fun CockpitFxTickerStrip(
       }
 
       IconButton(
+        onClick = { onOpenFxConverter(selectedCurrencyCode ?: baseCurrency.name) },
+        modifier = Modifier
+          .size(48.dp)
+          .testTag("cockpit_open_fx_converter_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.CurrencyExchange,
+          contentDescription = "Open live FX converter",
+          tint = primaryColor,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+
+      IconButton(
         onClick = onRefreshFxRates,
         enabled = !isLoading,
         modifier = Modifier
@@ -1648,6 +1678,7 @@ private fun CockpitCurrencySphereInspectorCard(
   allNodes: List<FxCurrencyNodeSummary>,
   isLoadingFx: Boolean,
   onRefreshFx: () -> Unit,
+  onOpenConverter: () -> Unit = {},
   onDismiss: () -> Unit,
 ) {
   Surface(
@@ -1783,16 +1814,28 @@ private fun CockpitCurrencySphereInspectorCard(
           fontFamily = JetBrainsMonoFontFamily,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        FilledTonalButton(
-          onClick = onRefreshFx,
-          enabled = !isLoadingFx,
-          modifier = Modifier
-            .height(48.dp)
-            .testTag("cockpit_inspector_refresh_fx_button"),
-        ) {
-          Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(if (isLoadingFx) "Syncing..." else "Refresh FX")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          FilledTonalButton(
+            onClick = onOpenConverter,
+            modifier = Modifier
+              .height(48.dp)
+              .testTag("cockpit_inspector_convert_button"),
+          ) {
+            Icon(Icons.Rounded.CurrencyExchange, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Convert")
+          }
+          FilledTonalButton(
+            onClick = onRefreshFx,
+            enabled = !isLoadingFx,
+            modifier = Modifier
+              .height(48.dp)
+              .testTag("cockpit_inspector_refresh_fx_button"),
+          ) {
+            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(if (isLoadingFx) "Syncing..." else "Refresh")
+          }
         }
       }
     }

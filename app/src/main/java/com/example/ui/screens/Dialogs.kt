@@ -53,6 +53,8 @@ import com.example.data.model.SensitiveInputValidator
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.model.formatCents
+import com.example.data.network.FxRatesSnapshot
+import java.util.Locale
 import kotlin.math.roundToLong
 
 @Composable
@@ -920,6 +922,20 @@ fun ExecuteTransactionDialog(
     note: String?,
     status: TransactionStatus,
   ) -> Unit,
+  fxRatesSnapshot: FxRatesSnapshot? = null,
+  onExecuteWithFx: ((
+    title: String,
+    txType: TransactionType,
+    amountCents: Long,
+    currency: CurrencyCode,
+    sourceBlock: BankingBlock?,
+    targetBlock: BankingBlock?,
+    destination: PayoutDestination?,
+    category: String,
+    note: String?,
+    status: TransactionStatus,
+    targetAmountCents: Long?,
+  ) -> Unit)? = null,
 ) {
   var txType by remember { mutableStateOf(initialType) }
   var title by remember { mutableStateOf("") }
@@ -1010,8 +1026,56 @@ fun ExecuteTransactionDialog(
               FilterChip(
                 selected = selectedTarget?.id == block.id,
                 onClick = { selectedTarget = block },
-                label = { Text(block.blockName) },
+                label = { Text("${block.blockName} (${block.currencyEnum.name})") },
               )
+            }
+          }
+          val srcBlk = selectedSource
+          val dstBlk = selectedTarget
+          if (srcBlk != null && dstBlk != null && srcBlk.currencyEnum != dstBlk.currencyEnum) {
+            val amountCentsPreview = amountText.trim().replace(",", ".").toDoubleOrNull()
+              ?.takeIf { it > 0.0 }?.let { (it * 100.0).roundToLong() }
+            val cross = fxRatesSnapshot?.crossRate(srcBlk.currencyEnum.name, dstBlk.currencyEnum.name)
+            val convertedPreview = if (amountCentsPreview != null && fxRatesSnapshot != null) {
+              fxRatesSnapshot.convertBetweenCents(amountCentsPreview, srcBlk.currencyEnum.name, dstBlk.currencyEnum.name)
+            } else {
+              null
+            }
+            Surface(
+              shape = MaterialTheme.shapes.medium,
+              color = MaterialTheme.colorScheme.surfaceContainerHigh,
+              border = BorderStroke(
+                width = 1.dp,
+                color = if (cross != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.error.copy(alpha = 0.55f),
+              ),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("tx_fx_conversion_preview"),
+            ) {
+              Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+              ) {
+                if (cross != null && fxRatesSnapshot != null) {
+                  Text(
+                    text = "Cross-Currency FX · 1 ${srcBlk.currencyEnum.name} = ${"%.4f".format(Locale.US, cross)} ${dstBlk.currencyEnum.name}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                  if (convertedPreview != null) {
+                    Text(
+                      text = "Recipient receives: ${formatCents(convertedPreview, dstBlk.currencyEnum)}",
+                      style = MaterialTheme.typography.bodyMedium,
+                    )
+                  }
+                } else {
+                  Text(
+                    text = "Live FX rate unavailable for ${srcBlk.currencyEnum.name}/${dstBlk.currencyEnum.name}. Refresh FX rates in the cockpit first.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                  )
+                }
+              }
             }
           }
         }
@@ -1096,18 +1160,57 @@ fun ExecuteTransactionDialog(
             errorMessage = "Insufficient balance in ${selectedSource!!.blockName}."
             return@Button
           }
-          onExecute(
-            cleanTitle,
-            txType,
-            cents,
-            selectedSource?.currencyEnum ?: defaultCurrency,
-            selectedSource,
-            if (txType == TransactionType.BLOCK_TRANSFER) selectedTarget else null,
-            if (txType == TransactionType.PAYOUT || txType == TransactionType.BILLING_SETTLEMENT) selectedDestination else null,
-            category.trim().ifBlank { txType.label },
-            note.trim().takeIf { it.isNotEmpty() },
-            if (scheduleAsPending) TransactionStatus.PENDING else TransactionStatus.COMPLETED,
-          )
+          var computedTargetCents: Long? = null
+          var enrichedNote: String? = note.trim().takeIf { it.isNotEmpty() }
+          if (txType == TransactionType.BLOCK_TRANSFER) {
+            val src = selectedSource
+            val dst = selectedTarget
+            if (src != null && dst != null && src.currencyEnum != dst.currencyEnum) {
+              val converted = fxRatesSnapshot?.convertBetweenCents(
+                amountCents = cents,
+                fromCurrency = src.currencyEnum.name,
+                toCurrency = dst.currencyEnum.name,
+              )
+              val cross = fxRatesSnapshot?.crossRate(src.currencyEnum.name, dst.currencyEnum.name)
+              if (converted == null || converted <= 0L || cross == null) {
+                errorMessage = "Live FX rate unavailable for ${src.currencyEnum.name}/${dst.currencyEnum.name}."
+                return@Button
+              }
+              computedTargetCents = converted
+              val fxMemo = "FX 1 ${src.currencyEnum.name}=${"%.4f".format(Locale.US, cross)} ${dst.currencyEnum.name} → ${formatCents(converted, dst.currencyEnum)}"
+              enrichedNote = listOfNotNull(enrichedNote, fxMemo).joinToString(" • ").take(200)
+            }
+          }
+          val finalStatus = if (scheduleAsPending) TransactionStatus.PENDING else TransactionStatus.COMPLETED
+          val finalCat = category.trim().ifBlank { txType.label }
+          if (onExecuteWithFx != null) {
+            onExecuteWithFx(
+              cleanTitle,
+              txType,
+              cents,
+              selectedSource?.currencyEnum ?: defaultCurrency,
+              selectedSource,
+              if (txType == TransactionType.BLOCK_TRANSFER) selectedTarget else null,
+              if (txType == TransactionType.PAYOUT || txType == TransactionType.BILLING_SETTLEMENT) selectedDestination else null,
+              finalCat,
+              enrichedNote,
+              finalStatus,
+              computedTargetCents,
+            )
+          } else {
+            onExecute(
+              cleanTitle,
+              txType,
+              cents,
+              selectedSource?.currencyEnum ?: defaultCurrency,
+              selectedSource,
+              if (txType == TransactionType.BLOCK_TRANSFER) selectedTarget else null,
+              if (txType == TransactionType.PAYOUT || txType == TransactionType.BILLING_SETTLEMENT) selectedDestination else null,
+              finalCat,
+              enrichedNote,
+              finalStatus,
+            )
+          }
           onDismiss()
         },
         modifier = Modifier.testTag("confirm_tx_button"),

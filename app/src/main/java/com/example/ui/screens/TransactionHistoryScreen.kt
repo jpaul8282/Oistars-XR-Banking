@@ -59,11 +59,26 @@ import com.example.data.model.PayoutDestination
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.model.formatCents
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.height
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import com.example.data.export.CsvStatementExporter
+import com.example.data.export.VatCategory
+import com.example.data.export.VatClassifier
 import com.example.ui.state.UiState
 import com.example.ui.xr.SpatialAnalyticsChart3D
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 @Composable
 fun TransactionHistoryScreen(
@@ -73,12 +88,39 @@ fun TransactionHistoryScreen(
   isSpatialSessionActive: Boolean = false,
   onNewTransaction: () -> Unit,
   onSelectTransaction: (BankTransaction) -> Unit,
+  onExportMessage: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
   var searchQuery by remember { mutableStateOf("") }
   var selectedTypeFilter by remember { mutableStateOf<TransactionType?>(null) }
+  var selectedVatFilter by remember { mutableStateOf<VatCategory?>(null) }
   var selectedCategoryFilter by remember { mutableStateOf<String?>(null) }
   var show3dChart by rememberSaveable { mutableStateOf(true) }
+  var pendingCsvPayload by remember { mutableStateOf<String?>(null) }
+
+  val csvExportLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("text/csv"),
+  ) { uri: Uri? ->
+    val payload = pendingCsvPayload
+    pendingCsvPayload = null
+    if (uri != null && payload != null) {
+      scope.launch {
+        runCatching {
+          withContext(Dispatchers.IO) {
+            val stream = context.contentResolver.openOutputStream(uri)
+              ?: throw IllegalStateException("Could not open CSV output file.")
+            stream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+          }
+        }.onSuccess {
+          onExportMessage("Exported filtered ledger CSV")
+        }.onFailure { err ->
+          onExportMessage(err.localizedMessage ?: "CSV export failed")
+        }
+      }
+    }
+  }
 
   when (transactionsState) {
     is UiState.Loading -> {
@@ -99,9 +141,10 @@ fun TransactionHistoryScreen(
 
     is UiState.Success -> {
       val allTransactions = transactionsState.data
-      val filtered = remember(allTransactions, searchQuery, selectedTypeFilter, selectedCategoryFilter) {
+      val filtered = remember(allTransactions, searchQuery, selectedTypeFilter, selectedVatFilter, selectedCategoryFilter) {
         allTransactions.filter { tx ->
           val matchesType = selectedTypeFilter == null || tx.txTypeEnum == selectedTypeFilter
+          val matchesVat = selectedVatFilter == null || VatClassifier.inferVatCategory(tx) == selectedVatFilter
           val catFilter = selectedCategoryFilter
           val matchesCategory = catFilter == null ||
             tx.category.trim().ifBlank { tx.txTypeEnum.label }.equals(catFilter, ignoreCase = true)
@@ -112,12 +155,12 @@ fun TransactionHistoryScreen(
             tx.category.lowercase().contains(q) ||
             (tx.destinationLabel?.lowercase()?.contains(q) == true) ||
             (tx.sourceBlockName?.lowercase()?.contains(q) == true)
-          matchesType && matchesCategory && matchesQuery
+          matchesType && matchesVat && matchesCategory && matchesQuery
         }
       }
 
       LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize().testTag("transaction_ledger_list"),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
@@ -152,9 +195,27 @@ fun TransactionHistoryScreen(
                   tint = if (show3dChart) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
               }
+              OutlinedButton(
+                onClick = {
+                  val csv = CsvStatementExporter.buildCsvContent(filtered)
+                  pendingCsvPayload = csv
+                  val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                  }.format(Date())
+                  csvExportLauncher.launch("oistars_ledger_$stamp.csv")
+                },
+                enabled = filtered.isNotEmpty(),
+                modifier = Modifier
+                  .height(48.dp)
+                  .testTag("export_csv_button"),
+              ) {
+                Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("CSV")
+              }
               FilledTonalButton(
                 onClick = onNewTransaction,
-                modifier = Modifier.testTag("new_transaction_button"),
+                modifier = Modifier.height(48.dp).testTag("new_transaction_button"),
               ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -213,6 +274,38 @@ fun TransactionHistoryScreen(
                   selectedTypeFilter = if (selectedTypeFilter == type) null else type
                 },
                 label = { Text(type.label) },
+                modifier = Modifier.height(48.dp),
+              )
+            }
+          }
+        }
+
+        // VAT Category Filter Row
+        item {
+          Row(
+            modifier = Modifier
+              .horizontalScroll(rememberScrollState())
+              .testTag("vat_filter_row"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            FilterChip(
+              selected = selectedVatFilter == null,
+              onClick = { selectedVatFilter = null },
+              label = { Text("All VAT") },
+              modifier = Modifier
+                .height(48.dp)
+                .testTag("vat_filter_all"),
+            )
+            VatCategory.entries.forEach { vat ->
+              FilterChip(
+                selected = selectedVatFilter == vat,
+                onClick = {
+                  selectedVatFilter = if (selectedVatFilter == vat) null else vat
+                },
+                label = { Text(vat.label) },
+                modifier = Modifier
+                  .height(48.dp)
+                  .testTag("vat_filter_${vat.name.lowercase(Locale.US)}"),
               )
             }
           }
@@ -337,8 +430,9 @@ private fun TransactionLedgerCard(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
+        val vatLabel = VatClassifier.inferVatCategory(tx).label
         Text(
-          text = "${tx.referenceCode} • $dateLabel",
+          text = "${tx.referenceCode} • $dateLabel • $vatLabel",
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

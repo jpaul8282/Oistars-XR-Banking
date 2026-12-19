@@ -1002,6 +1002,7 @@ class OistarsRepository(
     category: String,
     note: String?,
     status: TransactionStatus = TransactionStatus.COMPLETED,
+    targetAmountCents: Long? = null,
   ): Result<Unit> {
     var docPath = "users/unauthenticated/transactions"
     return try {
@@ -1144,6 +1145,15 @@ class OistarsRepository(
           require(sourceBlock.balanceCents >= amountCents) {
             "Insufficient funds in ${sourceBlock.blockName}."
           }
+          val isCrossCurrency = sourceBlock.currencyEnum != targetBlock.currencyEnum
+          val creditCents = if (isCrossCurrency) {
+            require(targetAmountCents != null && targetAmountCents > 0L) {
+              "Live FX conversion amount is required to transfer from ${sourceBlock.currencyEnum.name} to ${targetBlock.currencyEnum.name}."
+            }
+            targetAmountCents
+          } else {
+            amountCents
+          }
           val srcRef = userDoc.collection("banking_blocks").document(sourceBlock.id)
           val dstRef = userDoc.collection("banking_blocks").document(targetBlock.id)
           batch.update(
@@ -1156,7 +1166,7 @@ class OistarsRepository(
           batch.update(
             dstRef,
             mapOf(
-              "balanceCents" to (targetBlock.balanceCents + amountCents).coerceAtMost(100_000_000_00L),
+              "balanceCents" to (targetBlock.balanceCents + creditCents).coerceAtMost(100_000_000_00L),
               "updatedAt" to FieldValue.serverTimestamp(),
             ),
           )

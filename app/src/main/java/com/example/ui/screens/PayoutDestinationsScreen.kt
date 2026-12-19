@@ -145,6 +145,8 @@ fun PayoutDestinationsScreen(
   onRefreshIngOAuth: () -> Unit = {},
   onDisconnectIngOAuth: () -> Unit = {},
   onReconcileIngAccount: (String) -> Unit = {},
+  externalTab: PayoutWorkspaceTab? = null,
+  onTabSelected: (PayoutWorkspaceTab) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   when (destinationsState) {
@@ -167,14 +169,19 @@ fun PayoutDestinationsScreen(
     is UiState.Success -> {
       val destinations = destinationsState.data
       val primary = destinations.firstOrNull { it.primaryDefault } ?: destinations.firstOrNull()
-      var activeTab by rememberSaveable { mutableStateOf(PayoutWorkspaceTab.RAILS) }
+      var activeTab by rememberSaveable { mutableStateOf(externalTab ?: PayoutWorkspaceTab.RAILS) }
+      LaunchedEffect(externalTab) {
+        if (externalTab != null && externalTab != activeTab) {
+          activeTab = externalTab
+        }
+      }
 
       LazyColumn(
         modifier = modifier.fillMaxSize().testTag("destinations_list"),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
-        // Segmented Workflow Switcher: Rails | Beneficiaries | Approvals | Schedules
+        // Segmented Workflow Switcher: Rails | Beneficiaries | Approvals | Schedules | ING API
         item {
           Row(
             modifier = Modifier
@@ -194,7 +201,10 @@ fun PayoutDestinationsScreen(
               val label = if (count > 0) "${tab.label} ($count)" else tab.label
               FilterChip(
                 selected = activeTab == tab,
-                onClick = { activeTab = tab },
+                onClick = {
+                  activeTab = tab
+                  onTabSelected(tab)
+                },
                 label = { Text(label) },
                 modifier = Modifier
                   .height(48.dp)
