@@ -223,7 +223,15 @@ export function createStripeClient({
       };
     },
 
-    async createConnectAccount({ email = null, uid, idempotencyKey = null } = {}) {
+    async createConnectAccount({
+      email = null,
+      uid,
+      businessType = null,
+      country = null,
+      accountHolderName = null,
+      defaultCurrency = null,
+      idempotencyKey = null,
+    } = {}) {
       const params = {
         type: "express",
         "capabilities[transfers][requested]": "true",
@@ -234,6 +242,32 @@ export function createStripeClient({
       if (email) {
         params.email = email;
       }
+      if (businessType === "individual" || businessType === "company") {
+        params.business_type = businessType;
+      }
+      if (country) {
+        params.country = country.toUpperCase();
+      }
+      if (defaultCurrency) {
+        params.default_currency = defaultCurrency.toLowerCase();
+      }
+      if (businessType === "individual" && accountHolderName) {
+        const parts = accountHolderName.trim().split(/\s+/).filter(Boolean);
+        if (parts.length >= 2) {
+          const lastName = parts[parts.length - 1];
+          const firstName = parts.slice(0, -1).join(" ");
+          params.individual = {
+            first_name: firstName,
+            last_name: lastName,
+            ...(email ? { email } : {}),
+          };
+        } else if (parts.length === 1) {
+          params.individual = {
+            first_name: parts[0],
+            ...(email ? { email } : {}),
+          };
+        }
+      }
       const acc = await requestStripe("POST", "/accounts", {
         idempotencyKey,
         params,
@@ -242,6 +276,8 @@ export function createStripeClient({
         id: acc.id,
         type: acc.type || "express",
         email: acc.email || email || null,
+        businessType: acc.business_type || businessType || null,
+        country: acc.country || (country ? country.toUpperCase() : null),
         detailsSubmitted: Boolean(acc.details_submitted),
         payoutsEnabled: Boolean(acc.payouts_enabled),
       };

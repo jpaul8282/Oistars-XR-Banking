@@ -93,6 +93,45 @@ function validateAccountEmail(value) {
   return trimmed;
 }
 
+function validateBusinessType(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") {
+    throw new HttpRequestError("businessType must be a string.", 400);
+  }
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return null;
+  if (normalized !== "individual" && normalized !== "company") {
+    throw new HttpRequestError("businessType must be 'individual' or 'company'.", 400);
+  }
+  return normalized;
+}
+
+function validateCountryCode(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") {
+    throw new HttpRequestError("country must be a string.", 400);
+  }
+  const normalized = value.trim().toUpperCase();
+  if (!normalized) return null;
+  if (!/^[A-Z]{2}$/.test(normalized)) {
+    throw new HttpRequestError("country must be a 2-letter ISO code (e.g., NL).", 400);
+  }
+  return normalized;
+}
+
+function validateAccountHolderName(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") {
+    throw new HttpRequestError("accountHolderName must be a string.", 400);
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.length < 2 || trimmed.length > 80 || /[<>]/.test(trimmed)) {
+    throw new HttpRequestError("accountHolderName must be between 2 and 80 safe characters.", 400);
+  }
+  return trimmed;
+}
+
 function normalizeStripeBackedBaseUrl(rawUrl) {
   if (typeof rawUrl !== "string" || !rawUrl.trim()) return "";
   try {
@@ -211,6 +250,13 @@ export function createBillingApp({
         const body = parseJsonBody(await readRequestBody(req));
         aegisGuard.inspectRequest({ uid, action: "STRIPE_CONNECT_REDIRECT", body });
         const requestedEmail = validateAccountEmail(body.accountEmail);
+        const requestedBusinessType = validateBusinessType(body.businessType);
+        const requestedCountry = validateCountryCode(body.country);
+        const requestedHolderName = validateAccountHolderName(body.accountHolderName);
+        const requestedDefaultCurrency =
+          body.defaultCurrency !== undefined && body.defaultCurrency !== null && String(body.defaultCurrency).trim()
+            ? validateCurrency(body.defaultCurrency)
+            : null;
 
         let accountId = connectedAccountId;
         let accountDetails = null;
@@ -219,6 +265,10 @@ export function createBillingApp({
           accountDetails = await stripeClient.createConnectAccount({
             email: emailForAccount,
             uid,
+            businessType: requestedBusinessType,
+            country: requestedCountry,
+            accountHolderName: requestedHolderName,
+            defaultCurrency: requestedDefaultCurrency,
             idempotencyKey: `${idempotencyKey}_acct`,
           });
           accountId = accountDetails.id;
@@ -258,13 +308,20 @@ export function createBillingApp({
 
         const safeRedirectUrl = validateStripeHostedUrl(link.url);
         const resolvedEmail = requestedEmail || accountDetails.email || user.email || null;
+        const resolvedBusinessType = requestedBusinessType || accountDetails.businessType || null;
+        const resolvedCountry = requestedCountry || accountDetails.country || null;
         await store.appendAuditLog({
           uid,
           action: "STRIPE_CONNECT_REDIRECT_ISSUED",
           resourceType: "stripe_account",
           resourceId: accountId,
           status: link.linkType,
-          metadata: { linkType: link.linkType, hasEmailHint: Boolean(resolvedEmail) },
+          metadata: {
+            linkType: link.linkType,
+            hasEmailHint: Boolean(resolvedEmail),
+            businessType: resolvedBusinessType,
+            country: resolvedCountry,
+          },
         });
         return jsonResponse(
           res,
@@ -273,6 +330,9 @@ export function createBillingApp({
             redirectUrl: safeRedirectUrl,
             stripeAccountId: accountId,
             accountEmail: resolvedEmail,
+            businessType: resolvedBusinessType,
+            country: resolvedCountry,
+            accountHolderName: requestedHolderName,
             linkType: link.linkType,
             expiresAt: link.expiresAt ?? null,
           },

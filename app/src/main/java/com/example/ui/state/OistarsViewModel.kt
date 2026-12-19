@@ -7,11 +7,17 @@ import com.example.data.firebase.OistarsRepository
 import com.example.data.model.AccentColorKey
 import com.example.data.model.BankTransaction
 import com.example.data.model.BankingBlock
+import com.example.data.model.Beneficiary
+import com.example.data.model.BeneficiaryRelationship
 import com.example.data.model.BlockStatus
 import com.example.data.model.BlockType
 import com.example.data.model.CurrencyCode
+import com.example.data.model.IbanDetails
 import com.example.data.model.PayoutDestination
 import com.example.data.model.PayoutRailType
+import com.example.data.model.ScheduleFrequency
+import com.example.data.model.ScheduleStatus
+import com.example.data.model.ScheduledTransfer
 import com.example.data.model.SpatialModePreference
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
@@ -74,6 +80,9 @@ class OistarsViewModel(
       .observeBankingBlocks(currentUserId)
       .asUiState("Failed to observe banking blocks")
 
+  private val _ibanDetailsMap = MutableStateFlow<Map<String, IbanDetails>>(emptyMap())
+  val ibanDetailsMap: StateFlow<Map<String, IbanDetails>> = _ibanDetailsMap.asStateFlow()
+
   val payoutDestinationsState: StateFlow<UiState<List<PayoutDestination>>> =
     repository
       .observePayoutDestinations(currentUserId)
@@ -84,6 +93,16 @@ class OistarsViewModel(
       .observeTransactions(currentUserId)
       .asUiState("Failed to observe transaction history")
 
+  val scheduledTransfersState: StateFlow<UiState<List<ScheduledTransfer>>> =
+    repository
+      .observeScheduledTransfers(currentUserId)
+      .asUiState("Failed to observe recurring schedules")
+
+  val beneficiariesState: StateFlow<UiState<List<Beneficiary>>> =
+    repository
+      .observeBeneficiaries(currentUserId)
+      .asUiState("Failed to observe saved beneficiaries")
+
   init {
     viewModelScope.launch {
       repository.ensureUserProfileExists(
@@ -92,6 +111,20 @@ class OistarsViewModel(
       )
       repository.ensureDefaultIngPayoutDestination()
     }
+    viewModelScope.launch {
+      payoutDestinationsState.collect { state ->
+        if (state is UiState.Success) {
+          refreshIbanDetails(state.data.map { it.id })
+        }
+      }
+    }
+  }
+
+  private fun refreshIbanDetails(destinationIds: Collection<String>? = null) {
+    val ids = destinationIds
+      ?: (payoutDestinationsState.value as? UiState.Success)?.data?.map { it.id }
+      ?: emptyList()
+    _ibanDetailsMap.value = repository.loadIbanDetailsMap(currentUserId, ids)
   }
 
   private fun <T> Flow<T>.asUiState(fallbackError: String): StateFlow<UiState<T>> =
@@ -191,6 +224,9 @@ class OistarsViewModel(
     primaryDefault: Boolean,
     stripeExternalAccountId: String? = null,
     stripeBankToken: String? = null,
+    iban: String? = null,
+    bic: String? = null,
+    accountHolderName: String? = null,
   ) = runAction("Added payout destination \"$label\"") {
     repository.createPayoutDestination(
       label = label,
@@ -202,7 +238,12 @@ class OistarsViewModel(
       primaryDefault = primaryDefault,
       stripeExternalAccountId = stripeExternalAccountId,
       stripeBankToken = stripeBankToken,
-    )
+      iban = iban,
+      bic = bic,
+      accountHolderName = accountHolderName,
+    ).also {
+      if (it.isSuccess) refreshIbanDetails()
+    }
   }
 
   fun updatePayoutDestination(
@@ -215,6 +256,9 @@ class OistarsViewModel(
     currency: CurrencyCode,
     verificationStatus: VerificationStatus,
     stripeExternalAccountId: String? = null,
+    iban: String? = null,
+    bic: String? = null,
+    accountHolderName: String? = null,
   ) = runAction("Updated payout destination") {
     repository.updatePayoutDestination(
       destinationId = destinationId,
@@ -226,7 +270,12 @@ class OistarsViewModel(
       currency = currency,
       verificationStatus = verificationStatus,
       stripeExternalAccountId = stripeExternalAccountId,
-    )
+      iban = iban,
+      bic = bic,
+      accountHolderName = accountHolderName,
+    ).also {
+      if (it.isSuccess) refreshIbanDetails()
+    }
   }
 
   fun syncStripePayoutDestinations() {
@@ -293,10 +342,22 @@ class OistarsViewModel(
     _pendingStripeRedirectUrl.value = null
   }
 
-  fun openStripeBackedAccount(accountEmail: String? = null) {
+  fun openStripeBackedAccount(
+    accountEmail: String? = null,
+    businessType: String? = null,
+    country: String? = null,
+    accountHolderName: String? = null,
+    defaultCurrency: String? = null,
+  ) {
     viewModelScope.launch {
       _isBusy.value = true
-      val result = repository.requestStripeConnectRedirect(accountEmail)
+      val result = repository.requestStripeConnectRedirect(
+        accountEmail = accountEmail,
+        businessType = businessType,
+        country = country,
+        accountHolderName = accountHolderName,
+        defaultCurrency = defaultCurrency,
+      )
       _isBusy.value = false
       result
         .onSuccess { response ->
@@ -325,7 +386,7 @@ class OistarsViewModel(
 
   fun reconcilePendingTransaction(tx: BankTransaction) =
     runAction("Transaction status reconciled") {
-      repository.reconcileTransaction(tx).map { Unit }
+      repository.reconcileTransaction(tx).map { _ -> }
     }
 
   fun syncRemoteBalance() =
@@ -348,6 +409,152 @@ class OistarsViewModel(
     runAction("Transaction removed from history") {
       repository.deleteTransaction(transactionId)
     }
+
+  fun createScheduledTransfer(
+    title: String,
+    txType: TransactionType,
+    amountCents: Long,
+    currency: CurrencyCode,
+    frequency: ScheduleFrequency,
+    sourceBlock: BankingBlock?,
+    targetBlock: BankingBlock? = null,
+    destination: PayoutDestination? = null,
+    beneficiaryName: String? = null,
+    category: String = "Recurring",
+    note: String? = null,
+    firstRunEpochMs: Long,
+    requiresApproval: Boolean = true,
+  ) = runAction("Scheduled \"${title.trim()}\" (${frequency.label})") {
+    repository.createScheduledTransfer(
+      title = title,
+      txType = txType,
+      amountCents = amountCents,
+      currency = currency,
+      frequency = frequency,
+      sourceBlock = sourceBlock,
+      targetBlock = targetBlock,
+      destination = destination,
+      beneficiaryName = beneficiaryName,
+      category = category,
+      note = note,
+      firstRunEpochMs = firstRunEpochMs,
+      requiresApproval = requiresApproval,
+    )
+  }
+
+  fun toggleScheduledTransferStatus(schedule: ScheduledTransfer) {
+    val next = if (schedule.statusEnum == ScheduleStatus.ACTIVE) {
+      ScheduleStatus.PAUSED
+    } else {
+      ScheduleStatus.ACTIVE
+    }
+    runAction("Schedule \"${schedule.title}\" ${next.label.lowercase()}") {
+      repository.toggleScheduledTransferStatus(schedule.id, next)
+    }
+  }
+
+  fun deleteScheduledTransfer(schedule: ScheduledTransfer) =
+    runAction("Removed schedule \"${schedule.title}\"") {
+      repository.deleteScheduledTransfer(schedule.id)
+    }
+
+  fun runScheduledTransferNow(
+    schedule: ScheduledTransfer,
+    blocks: List<BankingBlock>,
+    destinations: List<PayoutDestination>,
+  ) {
+    viewModelScope.launch {
+      _isBusy.value = true
+      val res = repository.runScheduledTransferNow(schedule, blocks, destinations)
+      _isBusy.value = false
+      res
+        .onSuccess { status ->
+          _actionMessage.value = if (status == TransactionStatus.PENDING) {
+            "\"${schedule.title}\" sent to Payout Approval Queue"
+          } else {
+            "Executed scheduled ${schedule.txTypeEnum.label.lowercase()}: \"${schedule.title}\""
+          }
+        }
+        .onFailure { err ->
+          _actionMessage.value = err.localizedMessage ?: "Could not execute scheduled transfer"
+        }
+    }
+  }
+
+  fun createBeneficiary(
+    name: String,
+    relationship: BeneficiaryRelationship,
+    bankName: String,
+    railType: PayoutRailType,
+    accountLast4: String,
+    routingHint: String?,
+    currency: CurrencyCode,
+    destinationId: String? = null,
+    defaultAmountCents: Long? = null,
+    trusted: Boolean = false,
+    notes: String? = null,
+    iban: String? = null,
+    bic: String? = null,
+  ) = runAction("Saved beneficiary \"${name.trim()}\"") {
+    repository.createBeneficiary(
+      name = name,
+      relationship = relationship,
+      bankName = bankName,
+      railType = railType,
+      accountLast4 = accountLast4,
+      routingHint = routingHint,
+      currency = currency,
+      destinationId = destinationId,
+      defaultAmountCents = defaultAmountCents,
+      trusted = trusted,
+      notes = notes,
+      iban = iban,
+      bic = bic,
+    )
+  }
+
+  fun toggleBeneficiaryTrusted(beneficiary: Beneficiary) =
+    runAction(
+      if (!beneficiary.trusted) {
+        "\"${beneficiary.name}\" marked trusted"
+      } else {
+        "\"${beneficiary.name}\" unmarked trusted"
+      },
+    ) {
+      repository.toggleBeneficiaryTrusted(beneficiary.id, !beneficiary.trusted)
+    }
+
+  fun deleteBeneficiary(beneficiary: Beneficiary) =
+    runAction("Removed beneficiary \"${beneficiary.name}\"") {
+      repository.deleteBeneficiary(beneficiary.id)
+    }
+
+  fun batchApprovePayouts(transactions: List<BankTransaction>) {
+    if (transactions.isEmpty()) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      var approvedCount = 0
+      var firstError: String? = null
+      for (tx in transactions) {
+        val result = repository.settleOrCancelPendingTransaction(
+          transactionId = tx.id,
+          newStatus = TransactionStatus.COMPLETED,
+          remotePayoutId = tx.remotePayoutId,
+        )
+        if (result.isSuccess) {
+          approvedCount++
+        } else if (firstError == null) {
+          firstError = result.exceptionOrNull()?.localizedMessage
+        }
+      }
+      _isBusy.value = false
+      _actionMessage.value = when {
+        firstError == null -> "Approved $approvedCount payout(s)"
+        approvedCount > 0 -> "Approved $approvedCount payout(s); error: $firstError"
+        else -> firstError
+      }
+    }
+  }
 
   fun saveUserProfile(
     displayName: String,

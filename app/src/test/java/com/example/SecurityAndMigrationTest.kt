@@ -369,20 +369,24 @@ class SecurityAndMigrationTest {
   }
 
   @Test
-  fun `masked ING Bank NV SEPA destination passes DLP and AEGIS while raw IBAN is blocked`() {
+  fun `masked ING Bank Netherlands SEPA destination passes DLP and AEGIS while raw IBAN is blocked`() {
     val ingDest = PayoutDestination(
       id = "ing_bank_nv_2146",
-      label = "ING Bank N.V. SEPA",
-      institutionName = "ING Bank N.V.",
+      label = "Jurgen Paul Westerveld · ING",
+      institutionName = "ING Bank, Netherlands",
       railType = "SEPA",
       accountLast4 = "2146",
-      routingHint = "Route INGBLA2",
+      routingHint = "BIC INGBLA2XXX",
       currency = "EUR",
+      primaryDefault = true,
       verificationStatus = VerificationStatus.VERIFIED.name,
     )
     assertFalse(SensitiveInputValidator.containsDisallowedSensitiveData(ingDest.label))
     assertFalse(SensitiveInputValidator.containsDisallowedSensitiveData(ingDest.institutionName))
     assertFalse(SensitiveInputValidator.containsDisallowedSensitiveData(ingDest.routingHint))
+
+    val syntheticNlIban = listOf("NL43", "INGB0006", "370000").joinToString("")
+    assertTrue(SensitiveInputValidator.containsDisallowedSensitiveData(syntheticNlIban))
 
     val activeBlock = BankingBlock(id = "blk_1", blockName = "Operating", status = BlockStatus.ACTIVE.name)
     val verdict = AegisSecurityLayer.evaluateTransaction(
@@ -397,5 +401,18 @@ class SecurityAndMigrationTest {
       dailyPayoutLimitCents = 2_500_000L,
     )
     assertNotEquals(AegisDecision.BLOCK, verdict.decision)
+
+    val blockedIbanVerdict = AegisSecurityLayer.evaluateTransaction(
+      title = "Payout $syntheticNlIban",
+      txType = TransactionType.PAYOUT,
+      amountCents = 25_000L,
+      sourceBlock = activeBlock,
+      targetBlock = null,
+      destination = ingDest,
+      note = null,
+      recentTransactions = emptyList(),
+      dailyPayoutLimitCents = 2_500_000L,
+    )
+    assertEquals(AegisDecision.BLOCK, blockedIbanVerdict.decision)
   }
 }

@@ -74,6 +74,9 @@ data class StripeRedirectResponse(
   val stripeAccountId: String,
   val accountEmail: String?,
   val linkType: String,
+  val businessType: String? = null,
+  val country: String? = null,
+  val accountHolderName: String? = null,
 )
 
 class BillingBackendClient(
@@ -284,9 +287,18 @@ class BillingBackendClient(
 
   suspend fun requestStripeRedirectLink(
     accountEmail: String? = null,
+    businessType: String? = null,
+    country: String? = null,
+    accountHolderName: String? = null,
+    defaultCurrency: String? = null,
     idempotencyKey: String = UUID.randomUUID().toString(),
   ): Result<StripeRedirectResponse> {
     val cleanEmail = accountEmail?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanBusinessType = businessType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    val cleanCountry = country?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+    val cleanHolderName = accountHolderName?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanCurrency = defaultCurrency?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+
     val directUrl = directStripeRedirectUrl
     if (directUrl != null) {
       return runCatching {
@@ -296,11 +308,18 @@ class BillingBackendClient(
           stripeAccountId = "direct_stripe_backed_url",
           accountEmail = cleanEmail,
           linkType = "direct_stripe_backed_url",
+          businessType = cleanBusinessType,
+          country = cleanCountry,
+          accountHolderName = cleanHolderName,
         )
       }
     }
     val body = JSONObject().apply {
       cleanEmail?.let { put("accountEmail", it) }
+      cleanBusinessType?.let { put("businessType", it) }
+      cleanCountry?.let { put("country", it) }
+      cleanHolderName?.let { put("accountHolderName", it.take(80)) }
+      cleanCurrency?.let { put("defaultCurrency", it) }
     }
     return executePost("/api/v1/stripe/connect/redirect", body, idempotencyKey) { json ->
       val safeRedirect = validateSafeStripeRedirectUrl(
@@ -312,6 +331,9 @@ class BillingBackendClient(
         stripeAccountId = json.optString("stripeAccountId", "acct_connected"),
         accountEmail = json.optString("accountEmail").takeIf { it.isNotBlank() && it != "null" },
         linkType = json.optString("linkType", "account_onboarding"),
+        businessType = json.optString("businessType").takeIf { it.isNotBlank() && it != "null" },
+        country = json.optString("country").takeIf { it.isNotBlank() && it != "null" },
+        accountHolderName = json.optString("accountHolderName").takeIf { it.isNotBlank() && it != "null" },
       )
     }
   }

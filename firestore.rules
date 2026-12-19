@@ -100,6 +100,45 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidScheduledTransfer(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.txType is string && data.txType in ['PAYOUT', 'DEPOSIT', 'BLOCK_TRANSFER'] &&
+             data.amountCents is int && data.amountCents > 0 && data.amountCents <= 100000000000 &&
+             isValidCurrency(data.currency) &&
+             data.frequency is string && data.frequency in ['DAILY', 'WEEKLY', 'BIWEEKLY', 'MONTHLY'] &&
+             (!('sourceBlockId' in data) || (data.sourceBlockId is string && data.sourceBlockId.size() <= 128)) &&
+             (!('sourceBlockName' in data) || (data.sourceBlockName is string && data.sourceBlockName.size() <= 60)) &&
+             (!('targetBlockId' in data) || (data.targetBlockId is string && data.targetBlockId.size() <= 128)) &&
+             (!('targetBlockName' in data) || (data.targetBlockName is string && data.targetBlockName.size() <= 60)) &&
+             (!('destinationId' in data) || (data.destinationId is string && data.destinationId.size() <= 128)) &&
+             (!('destinationLabel' in data) || (data.destinationLabel is string && data.destinationLabel.size() <= 60)) &&
+             (!('beneficiaryName' in data) || (data.beneficiaryName is string && data.beneficiaryName.size() <= 60)) &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 200)) &&
+             data.nextRunEpochMs is int && data.nextRunEpochMs >= 1000000000000 &&
+             (!('lastRunEpochMs' in data) || data.lastRunEpochMs is int) &&
+             data.status is string && data.status in ['ACTIVE', 'PAUSED'] &&
+             data.requiresApproval is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBeneficiary(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
+             data.relationship is string && data.relationship in ['VENDOR', 'CONTRACTOR', 'INDIVIDUAL', 'SELF', 'OTHER'] &&
+             data.bankName is string && data.bankName.size() >= 2 && data.bankName.size() <= 60 &&
+             data.railType is string && data.railType in ['ACH', 'WIRE', 'SEPA', 'STRIPE', 'INSTANT_CARD', 'XR_LEDGER'] &&
+             data.accountLast4 is string && data.accountLast4.size() == 4 && data.accountLast4.matches('^[a-zA-Z0-9]{4}$') &&
+             (!('routingHint' in data) || (data.routingHint is string && data.routingHint.size() <= 32)) &&
+             isValidCurrency(data.currency) &&
+             (!('destinationId' in data) || (data.destinationId is string && data.destinationId.size() <= 128)) &&
+             (!('defaultAmountCents' in data) || (data.defaultAmountCents is int && data.defaultAmountCents > 0 && data.defaultAmountCents <= 100000000000)) &&
+             data.trusted is bool &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 160)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // --- Collection Rules ---
 
     // User Profiles & Account Settings (Strict Owner-Only PII Protection)
@@ -259,6 +298,66 @@ service cloud.firestore {
         allow get: if isOwner(userId) && isValidId(logId);
         allow list: if isOwner(userId);
         allow write: if false;
+      }
+
+      // Subcollection: Recurring Transfers & Scheduled Payouts
+      match /scheduled_transfers/{scheduleId} {
+        allow get: if isOwner(userId) && isValidId(scheduleId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(scheduleId) &&
+                         incoming().keys().hasAll([
+                           'title', 'txType', 'amountCents', 'currency', 'frequency',
+                           'category', 'nextRunEpochMs', 'status', 'requiresApproval',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'title', 'txType', 'amountCents', 'currency', 'frequency',
+                           'sourceBlockId', 'sourceBlockName', 'targetBlockId', 'targetBlockName',
+                           'destinationId', 'destinationLabel', 'beneficiaryName',
+                           'category', 'note', 'nextRunEpochMs', 'lastRunEpochMs',
+                           'status', 'requiresApproval', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidScheduledTransfer(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(scheduleId) &&
+                         isValidScheduledTransfer(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['lastRunEpochMs', 'nextRunEpochMs', 'updatedAt'])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(scheduleId);
+      }
+
+      // Subcollection: Saved Beneficiaries
+      match /beneficiaries/{beneficiaryId} {
+        allow get: if isOwner(userId) && isValidId(beneficiaryId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(beneficiaryId) &&
+                         incoming().keys().hasAll([
+                           'name', 'relationship', 'bankName', 'railType', 'accountLast4',
+                           'currency', 'trusted', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'name', 'relationship', 'bankName', 'railType', 'accountLast4',
+                           'routingHint', 'currency', 'destinationId', 'defaultAmountCents',
+                           'trusted', 'notes', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidBeneficiary(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(beneficiaryId) &&
+                         isValidBeneficiary(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['trusted', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(beneficiaryId);
       }
 
       // Subcollection: Server-Only Billing & Connected Account Metadata

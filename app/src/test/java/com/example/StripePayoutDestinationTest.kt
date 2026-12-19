@@ -441,4 +441,85 @@ class StripePayoutDestinationTest {
       .assertIsDisplayed()
     assertEquals(null, submittedEmail)
   }
+
+  @Test
+  fun `payout destinations screen renders Individual NL onboarding profile and client forwards metadata`() {
+    var capturedBody = ""
+    val mockInterceptor = Interceptor { chain ->
+      val req = chain.request()
+      val buffer = okio.Buffer()
+      req.body?.writeTo(buffer)
+      capturedBody = buffer.readUtf8()
+      val json = """
+        {
+          "redirectUrl": "https://connect.stripe.com/setup/e/acct_ind_nl/onboard1",
+          "stripeAccountId": "acct_ind_nl",
+          "accountEmail": "westerveldjp@gmail.com",
+          "businessType": "individual",
+          "country": "NL",
+          "accountHolderName": "Jurgen Paul Westerveld",
+          "linkType": "account_onboarding"
+        }
+      """.trimIndent()
+      Response.Builder()
+        .request(req)
+        .protocol(Protocol.HTTP_1_1)
+        .code(200)
+        .message("OK")
+        .body(json.toResponseBody("application/json".toMediaType()))
+        .build()
+    }
+
+    val client = BillingBackendClient(
+      baseUrl = "https://billing.oistars.example",
+      certPinsCsv = "",
+      isDebugBuild = false,
+      idTokenProvider = { "firebase_id_token_xyz" },
+      customClient = OkHttpClient.Builder().addInterceptor(mockInterceptor).build(),
+    )
+
+    val redirect = runBlocking {
+      client.requestStripeRedirectLink(
+        accountEmail = "westerveldjp@gmail.com",
+        businessType = "individual",
+        country = "NL",
+        accountHolderName = "Jurgen Paul Westerveld",
+        defaultCurrency = "EUR",
+        idempotencyKey = "idem_ind_nl_android",
+      ).getOrThrow()
+    }
+
+    val sentJson = org.json.JSONObject(capturedBody)
+    assertEquals("individual", sentJson.getString("businessType"))
+    assertEquals("NL", sentJson.getString("country"))
+    assertEquals("Jurgen Paul Westerveld", sentJson.getString("accountHolderName"))
+    assertEquals("EUR", sentJson.getString("defaultCurrency"))
+    assertEquals("individual", redirect.businessType)
+    assertEquals("NL", redirect.country)
+    assertEquals("Jurgen Paul Westerveld", redirect.accountHolderName)
+
+    composeRule.setContent {
+      OistarsXrTheme {
+        PayoutDestinationsScreen(
+          destinationsState = UiState.Success(emptyList()),
+          isBackendConfigured = true,
+          onAddDestination = {},
+          onEditDestination = {},
+          onSetPrimary = {},
+          onDeleteDestination = {},
+          onInitiatePayout = {},
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("stripe_onboarding_profile_card")
+      .performScrollTo()
+      .assertIsDisplayed()
+    composeRule.onNodeWithText("Legal Holder: Jurgen Paul Westerveld")
+      .performScrollTo()
+      .assertIsDisplayed()
+    composeRule.onNodeWithText("ING Bank, Netherlands •••• 2146 · BIC INGBLA2XXX")
+      .performScrollTo()
+      .assertIsDisplayed()
+  }
 }

@@ -82,7 +82,10 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
+import com.example.auth.AutoLockTimeout
 import com.example.auth.BiometricAuthManager
+import com.example.auth.PinCredentialManager
+import com.example.auth.SessionSecurityManager
 import com.example.data.local.AvatarStorageManager
 import com.example.data.model.BankTransaction
 import com.example.data.model.BankingBlock
@@ -131,6 +134,10 @@ fun ProfileSettingsScreen(
     autoApprove: Boolean,
     dailyLimitCents: Long,
   ) -> Unit,
+  onLockSensitiveAccess: () -> Unit = {},
+  autoLockTimeout: AutoLockTimeout = AutoLockTimeout.DEFAULT,
+  sessionCountdownLabel: String? = null,
+  onSelectAutoLockTimeout: (AutoLockTimeout) -> Unit = {},
   onSignOut: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -217,6 +224,10 @@ fun ProfileSettingsScreen(
   var showStatementPasswordDialog by remember { mutableStateOf(false) }
   var pendingExportPassword by remember { mutableStateOf<String?>(null) }
   var isExportingStatement by remember { mutableStateOf(false) }
+  var showManagePinDialog by remember { mutableStateOf(false) }
+  var hasVaultPin by remember(context, userId) {
+    mutableStateOf(PinCredentialManager.hasPinEnrolled(context, userId))
+  }
 
   val createStatementPdfLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("application/pdf"),
@@ -611,6 +622,54 @@ fun ProfileSettingsScreen(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
+          Text(
+            text = "Vault PIN: ${if (hasVaultPin) "Enrolled (PBKDF2-SHA256)" else "Not Set (Create on Vault Gate)"}",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (hasVaultPin) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
+          )
+          Text(
+            text = sessionCountdownLabel?.let { "Session Auto-Lock • $it" } ?: "Session Auto-Lock Timeout",
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.testTag("profile_autolock_status"),
+          )
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            AutoLockTimeout.entries.forEach { option ->
+              FilterChip(
+                selected = autoLockTimeout == option,
+                onClick = { onSelectAutoLockTimeout(option) },
+                label = { Text(option.label) },
+                modifier = Modifier
+                  .height(48.dp)
+                  .testTag("autolock_option_${option.name.lowercase()}"),
+              )
+            }
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            OutlinedButton(
+              onClick = { showManagePinDialog = true },
+              modifier = Modifier.weight(1f).height(48.dp).testTag("manage_pin_button"),
+            ) {
+              Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(if (hasVaultPin) "Change PIN" else "Set Vault PIN")
+            }
+            OutlinedButton(
+              onClick = onLockSensitiveAccess,
+              modifier = Modifier.weight(1f).height(48.dp).testTag("lock_sensitive_access_button"),
+            ) {
+              Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Lock Session")
+            }
+          }
           if (isBackendConfigured) {
             OutlinedButton(
               onClick = onSyncRemoteBalance,
@@ -909,6 +968,21 @@ fun ProfileSettingsScreen(
       },
     )
   }
+
+  if (showManagePinDialog) {
+    ManageVaultPinDialog(
+      hasExistingPin = hasVaultPin,
+      onDismiss = { showManagePinDialog = false },
+      onSaveNewPin = { newPin ->
+        val enrolled = PinCredentialManager.enrollPin(context, userId, newPin.toCharArray())
+        if (enrolled) {
+          hasVaultPin = true
+          showManagePinDialog = false
+          onAvatarStatusMessage("Vault PIN encrypted and saved securely.")
+        }
+      },
+    )
+  }
 }
 
 @Composable
@@ -1034,6 +1108,88 @@ private fun EncryptedStatementPasswordDialog(
         Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(6.dp))
         Text("Encrypt & Save PDF")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("Cancel") }
+    },
+  )
+}
+
+@Composable
+private fun ManageVaultPinDialog(
+  hasExistingPin: Boolean,
+  onDismiss: () -> Unit,
+  onSaveNewPin: (String) -> Unit,
+) {
+  var newPin by remember { mutableStateOf("") }
+  var confirmPin by remember { mutableStateOf("") }
+  var errorText by remember { mutableStateOf<String?>(null) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = {
+      Text(
+        text = if (hasExistingPin) "Update Vault PIN" else "Set Vault PIN",
+        style = MaterialTheme.typography.headlineSmall,
+      )
+    },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+          text = "Choose a 4 to 6 digit numeric PIN. Stored as a salted PBKDF2-SHA256 digest in private vault preferences.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+          value = newPin,
+          onValueChange = {
+            if (it.length <= PinCredentialManager.MAX_PIN_LENGTH && it.all { ch -> ch.isDigit() }) {
+              newPin = it
+              errorText = null
+            }
+          },
+          label = { Text("New PIN (4–6 digits)") },
+          singleLine = true,
+          visualTransformation = PasswordVisualTransformation(),
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+          modifier = Modifier.fillMaxWidth().testTag("manage_pin_input"),
+        )
+        OutlinedTextField(
+          value = confirmPin,
+          onValueChange = {
+            if (it.length <= PinCredentialManager.MAX_PIN_LENGTH && it.all { ch -> ch.isDigit() }) {
+              confirmPin = it
+              errorText = null
+            }
+          },
+          label = { Text("Confirm PIN") },
+          singleLine = true,
+          visualTransformation = PasswordVisualTransformation(),
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+          modifier = Modifier.fillMaxWidth().testTag("manage_pin_confirm_input"),
+        )
+        if (errorText != null) {
+          Text(
+            text = errorText.orEmpty(),
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+          )
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          when {
+            !PinCredentialManager.isValidPinFormat(newPin) -> errorText = "PIN must be 4 to 6 digits."
+            newPin != confirmPin -> errorText = "PIN entries do not match."
+            else -> onSaveNewPin(newPin)
+          }
+        },
+        modifier = Modifier.testTag("save_vault_pin_button"),
+      ) {
+        Text("Save PIN")
       }
     },
     dismissButton = {

@@ -1,5 +1,7 @@
 package com.example.data.model
 
+import java.math.BigInteger
+
 import androidx.annotation.Keep
 import androidx.compose.ui.graphics.Color
 import com.example.ui.theme.CoralAlert
@@ -66,7 +68,7 @@ enum class AccentColorKey(val label: String, val color: Color) {
 enum class PayoutRailType(val label: String, val settlementEta: String) {
   ACH("ACH Bank Transfer", "1–2 business days"),
   WIRE("FedWire / SWIFT", "Same-day settlement"),
-  SEPA("SEPA Instant", "Under 30 seconds"),
+  SEPA("SEPA / IBAN Instant", "Under 30 seconds"),
   STRIPE("Stripe Connect Payout", "Instant / 1–2 days"),
   INSTANT_CARD("Instant Debit Rail", "Real-time"),
   XR_LEDGER("XR Spatial Clearing", "Instant finality");
@@ -235,6 +237,71 @@ object SensitiveInputValidator {
     !input.isNullOrBlank() && stripeBankTokenPattern.matches(input.trim())
 }
 
+@Keep
+data class IbanDetails(
+  val accountHolderName: String,
+  val iban: String,
+  val bic: String? = null,
+)
+
+object IbanValidator {
+  private val ibanFormatRegex = Regex("""^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$""")
+  private val bicFormatRegex = Regex("""^[A-Z]{4}[A-Z0-9]{4,7}$""")
+  private val mod97 = BigInteger.valueOf(97L)
+
+  fun normalizeIban(raw: String): String =
+    raw.filterNot { it.isWhitespace() }.uppercase(Locale.US)
+
+  fun normalizeBic(raw: String): String =
+    raw.filterNot { it.isWhitespace() }.uppercase(Locale.US)
+
+  fun isValidIban(raw: String?): Boolean {
+    if (raw.isNullOrBlank()) return false
+    val clean = normalizeIban(raw)
+    if (clean.length !in 15..34 || !ibanFormatRegex.matches(clean)) return false
+    val rearranged = clean.substring(4) + clean.substring(0, 4)
+    val numeric = buildString(rearranged.length * 2) {
+      for (ch in rearranged) {
+        when (ch) {
+          in '0'..'9' -> append(ch)
+          in 'A'..'Z' -> append((ch - 'A') + 10)
+          else -> return false
+        }
+      }
+    }
+    return BigInteger(numeric).mod(mod97) == BigInteger.ONE
+  }
+
+  fun isValidBic(raw: String?): Boolean {
+    if (raw.isNullOrBlank()) return false
+    val clean = normalizeBic(raw)
+    return clean.length in 8..11 && bicFormatRegex.matches(clean)
+  }
+
+  fun formatIban(raw: String): String {
+    val clean = normalizeIban(raw)
+    return clean.chunked(4).joinToString(" ")
+  }
+
+  fun maskIban(raw: String): String {
+    val clean = normalizeIban(raw)
+    if (clean.length < 8) return "•••• ${clean.takeLast(4)}"
+    return "${clean.take(4)} •••• •••• ${clean.takeLast(4)}"
+  }
+
+  fun buildMaskedRoutingHint(iban: String, bic: String?): String {
+    val cleanIban = normalizeIban(iban)
+    val cleanBic = bic?.let(::normalizeBic)?.takeIf { it.isNotEmpty() }
+    val prefix = cleanIban.take(4)
+    val last4 = cleanIban.takeLast(4)
+    return if (cleanBic != null) {
+      "$prefix••$last4 · BIC $cleanBic".take(32)
+    } else {
+      "IBAN $prefix••••$last4".take(32)
+    }
+  }
+}
+
 fun formatCents(cents: Long, currencyCode: CurrencyCode = CurrencyCode.USD): String {
   val locale = when (currencyCode) {
     CurrencyCode.USD -> Locale.US
@@ -249,3 +316,98 @@ fun generateReferenceCode(): String {
   val digits = Random.nextInt(10000, 99999)
   return "OBX-$digits"
 }
+
+enum class ScheduleFrequency(val label: String, val intervalDays: Int) {
+  DAILY("Daily", 1),
+  WEEKLY("Weekly", 7),
+  BIWEEKLY("Bi-Weekly", 14),
+  MONTHLY("Monthly", 30);
+
+  fun nextRunAfter(epochMs: Long): Long {
+    val dayMs = 86_400_000L
+    return epochMs + intervalDays * dayMs
+  }
+
+  companion object {
+    fun fromRaw(raw: String?): ScheduleFrequency =
+      entries.firstOrNull { it.name == raw } ?: MONTHLY
+  }
+}
+
+enum class ScheduleStatus(val label: String) {
+  ACTIVE("Active"),
+  PAUSED("Paused");
+
+  companion object {
+    fun fromRaw(raw: String?): ScheduleStatus =
+      entries.firstOrNull { it.name == raw } ?: ACTIVE
+  }
+}
+
+enum class BeneficiaryRelationship(val label: String) {
+  VENDOR("Vendor"),
+  CONTRACTOR("Contractor"),
+  INDIVIDUAL("Individual"),
+  SELF("Own Account"),
+  OTHER("Other");
+
+  companion object {
+    fun fromRaw(raw: String?): BeneficiaryRelationship =
+      entries.firstOrNull { it.name == raw } ?: VENDOR
+  }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ScheduledTransfer(
+  @DocumentId val id: String = "",
+  val title: String = "",
+  val txType: String = TransactionType.PAYOUT.name,
+  val amountCents: Long = 0L,
+  val currency: String = CurrencyCode.USD.name,
+  val frequency: String = ScheduleFrequency.MONTHLY.name,
+  val sourceBlockId: String? = null,
+  val sourceBlockName: String? = null,
+  val targetBlockId: String? = null,
+  val targetBlockName: String? = null,
+  val destinationId: String? = null,
+  val destinationLabel: String? = null,
+  val beneficiaryName: String? = null,
+  val category: String = "Recurring",
+  val note: String? = null,
+  val nextRunEpochMs: Long = 0L,
+  val lastRunEpochMs: Long? = null,
+  val status: String = ScheduleStatus.ACTIVE.name,
+  val requiresApproval: Boolean = true,
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+  val txTypeEnum: TransactionType get() = TransactionType.fromRaw(txType)
+  val currencyEnum: CurrencyCode get() = CurrencyCode.fromRaw(currency)
+  val frequencyEnum: ScheduleFrequency get() = ScheduleFrequency.fromRaw(frequency)
+  val statusEnum: ScheduleStatus get() = ScheduleStatus.fromRaw(status)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class Beneficiary(
+  @DocumentId val id: String = "",
+  val name: String = "",
+  val relationship: String = BeneficiaryRelationship.VENDOR.name,
+  val bankName: String = "",
+  val railType: String = PayoutRailType.SEPA.name,
+  val accountLast4: String = "0000",
+  val routingHint: String? = null,
+  val currency: String = CurrencyCode.EUR.name,
+  val destinationId: String? = null,
+  val defaultAmountCents: Long? = null,
+  val trusted: Boolean = false,
+  val notes: String? = null,
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+  val relationshipEnum: BeneficiaryRelationship get() = BeneficiaryRelationship.fromRaw(relationship)
+  val railEnum: PayoutRailType get() = PayoutRailType.fromRaw(railType)
+  val currencyEnum: CurrencyCode get() = CurrencyCode.fromRaw(currency)
+}
+

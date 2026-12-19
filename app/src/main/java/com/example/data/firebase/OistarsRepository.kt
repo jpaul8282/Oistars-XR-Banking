@@ -4,17 +4,25 @@ import android.content.Context
 import com.example.R
 import com.example.data.local.CachedBalanceSnapshotEntity
 import com.example.data.local.CachedPayoutAuditEntity
+import com.example.data.local.IbanVaultStore
 import com.example.data.local.KeystoreCryptoManager
 import com.example.data.local.LocalCacheDao
 import com.example.data.local.OistarsLocalDatabase
 import com.example.data.model.AccentColorKey
 import com.example.data.model.BankTransaction
 import com.example.data.model.BankingBlock
+import com.example.data.model.Beneficiary
+import com.example.data.model.BeneficiaryRelationship
 import com.example.data.model.BlockStatus
 import com.example.data.model.BlockType
 import com.example.data.model.CurrencyCode
+import com.example.data.model.IbanDetails
+import com.example.data.model.IbanValidator
 import com.example.data.model.PayoutDestination
 import com.example.data.model.PayoutRailType
+import com.example.data.model.ScheduleFrequency
+import com.example.data.model.ScheduleStatus
+import com.example.data.model.ScheduledTransfer
 import com.example.data.model.SensitiveInputValidator
 import com.example.data.model.SpatialModePreference
 import com.example.data.model.TransactionStatus
@@ -80,6 +88,17 @@ class OistarsRepository(
   suspend fun clearLocalSensitiveCache(userId: String) {
     localCacheDao?.clearPayoutAuditsForUser(userId)
     localCacheDao?.clearBalanceSnapshotsForUser(userId)
+    appContext?.let { IbanVaultStore.clearForUser(it, userId) }
+  }
+
+  fun loadIbanDetailsMap(userId: String, destinationIds: Collection<String>): Map<String, IbanDetails> {
+    val ctx = appContext ?: return emptyMap()
+    val crypto = cryptoManager
+    return if (crypto != null) {
+      IbanVaultStore.loadAllForUser(ctx, userId, destinationIds, crypto)
+    } else {
+      IbanVaultStore.loadAllForUser(ctx, userId, destinationIds)
+    }
   }
 
   private fun requireUserId(): String =
@@ -401,14 +420,34 @@ class OistarsRepository(
     primaryDefault: Boolean,
     stripeExternalAccountId: String? = null,
     stripeBankToken: String? = null,
+    iban: String? = null,
+    bic: String? = null,
+    accountHolderName: String? = null,
   ): Result<Unit> {
     var docPath = "users/unauthenticated/payout_destinations"
     return try {
       val uid = requireUserId()
       var cleanLabel = label.trim().take(60)
       var cleanInstitution = institutionName.trim().take(60)
-      var cleanLast4 = accountLast4.trim().filter { it.isLetterOrDigit() }.takeLast(4)
-      var cleanHint = routingHint?.trim()?.take(32)?.takeIf { it.isNotEmpty() }
+      val cleanIban = iban?.let(IbanValidator::normalizeIban)?.takeIf { it.isNotEmpty() }
+      val cleanBic = bic?.let(IbanValidator::normalizeBic)?.takeIf { it.isNotEmpty() }
+      if (cleanIban != null) {
+        require(IbanValidator.isValidIban(cleanIban)) {
+          "Enter a valid IBAN (e.g., NL43INGB0006372146)."
+        }
+      }
+      if (cleanBic != null) {
+        require(IbanValidator.isValidBic(cleanBic)) {
+          "BIC/SWIFT must be 8 to 11 alphanumeric characters."
+        }
+      }
+      var cleanLast4 = cleanIban?.takeLast(4)
+        ?: accountLast4.trim().filter { it.isLetterOrDigit() }.takeLast(4)
+      var cleanHint = if (cleanIban != null) {
+        IbanValidator.buildMaskedRoutingHint(cleanIban, cleanBic)
+      } else {
+        routingHint?.trim()?.take(32)?.takeIf { it.isNotEmpty() }
+      }
       var resolvedCurrency = currency
       var resolvedStripeExtId = stripeExternalAccountId?.trim()?.takeIf { it.isNotEmpty() }
       val cleanBankToken = stripeBankToken?.trim()?.takeIf { it.isNotEmpty() }
@@ -422,7 +461,7 @@ class OistarsRepository(
           !SensitiveInputValidator.containsDisallowedSensitiveData(resolvedStripeExtId) &&
           !SensitiveInputValidator.containsDisallowedSensitiveData(cleanBankToken),
       ) {
-        "Do not store full PAN, CVC, IBAN, or secret keys. Enter only last 4 digits and a tokenized Stripe ID."
+        "Do not store full PAN, CVC, IBAN, or secret keys in plaintext fields. Enter IBAN in the encrypted IBAN field."
       }
 
       if (cleanBankToken != null) {
@@ -507,6 +546,17 @@ class OistarsRepository(
 
       batch.set(newDocRef, payload)
       batch.commit().await()
+      if (cleanIban != null) {
+        saveEncryptedIbanDetails(
+          uid = uid,
+          destinationId = newDocRef.id,
+          details = IbanDetails(
+            accountHolderName = accountHolderName?.trim()?.take(80).takeUnless { it.isNullOrBlank() } ?: cleanLabel,
+            iban = cleanIban,
+            bic = cleanBic,
+          ),
+        )
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -612,7 +662,13 @@ class OistarsRepository(
     }
   }
 
-  suspend fun requestStripeConnectRedirect(accountEmail: String?): Result<StripeRedirectResponse> {
+  suspend fun requestStripeConnectRedirect(
+    accountEmail: String? = null,
+    businessType: String? = null,
+    country: String? = null,
+    accountHolderName: String? = null,
+    defaultCurrency: String? = null,
+  ): Result<StripeRedirectResponse> {
     return try {
       requireUserId()
       val cleanEmail = accountEmail?.trim()?.takeIf { it.isNotEmpty() }
@@ -624,11 +680,39 @@ class OistarsRepository(
           "Email field cannot contain secret keys or payment credentials."
         }
       }
+      val cleanHolderName = accountHolderName?.trim()?.takeIf { it.isNotEmpty() }
+      if (cleanHolderName != null) {
+        require(cleanHolderName.length in 2..80) {
+          "Account holder name must be between 2 and 80 characters."
+        }
+        require(!SensitiveInputValidator.containsDisallowedSensitiveData(cleanHolderName)) {
+          "Account holder name cannot contain secret keys or payment credentials."
+        }
+      }
+      val cleanBusinessType = businessType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+      if (cleanBusinessType != null) {
+        require(cleanBusinessType == "individual" || cleanBusinessType == "company") {
+          "Stripe businessType must be individual or company."
+        }
+      }
+      val cleanCountry = country?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+      if (cleanCountry != null) {
+        require(Regex("^[A-Z]{2}$").matches(cleanCountry)) {
+          "Country must be a 2-letter ISO code."
+        }
+      }
+      val cleanCurrency = defaultCurrency?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
       val backend = billingClient?.takeIf { it.isStripeRedirectAvailable() }
         ?: throw IllegalStateException(
           "Configure STRIPE_BACKED_URL or OISTARS_BACKEND_URL in AI Studio Secrets to launch Stripe Connect.",
         )
-      backend.requestStripeRedirectLink(accountEmail = cleanEmail)
+      backend.requestStripeRedirectLink(
+        accountEmail = cleanEmail,
+        businessType = cleanBusinessType,
+        country = cleanCountry,
+        accountHolderName = cleanHolderName,
+        defaultCurrency = cleanCurrency,
+      )
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -637,8 +721,9 @@ class OistarsRepository(
   }
 
   /**
-   * Provisions the ING Bank N.V. SEPA payout destination once per user account using only
-   * masked last-4 digits (`2146`) and routing code (`Route INGBLA2`) so full IBANs are never persisted.
+   * Provisions or promotes Jürgen Paul Westerveld's ING Bank, Netherlands IBAN/SEPA destination
+   * as the primary payout rail, keeping only masked last-4 (`2146`) and masked BIC routing hint
+   * (`NL43••2146 · BIC INGBLA2XXX`) in Firestore while storing the full IBAN encrypted on-device.
    */
   suspend fun ensureDefaultIngPayoutDestination(): Result<Unit> {
     var docPath = "users/unauthenticated/payout_destinations/$ING_DESTINATION_DOC_ID"
@@ -646,7 +731,13 @@ class OistarsRepository(
       val uid = requireUserId()
       val prefs = appContext?.getSharedPreferences(RAIL_SEED_PREFS, Context.MODE_PRIVATE)
       val seedKey = "${ING_SEED_PREFIX}$uid"
+      val defaultIbanDetails = IbanDetails(
+        accountHolderName = DEFAULT_ING_HOLDER,
+        iban = DEFAULT_ING_IBAN,
+        bic = DEFAULT_ING_BIC,
+      )
       if (prefs?.getBoolean(seedKey, false) == true) {
+        saveEncryptedIbanDetails(uid, ING_DESTINATION_DOC_ID, defaultIbanDetails)
         return Result.success(Unit)
       }
 
@@ -655,34 +746,56 @@ class OistarsRepository(
       docPath = docRef.path
 
       val existingDocs = collRef.get().await()
-      val alreadyPresent = existingDocs.documents.any { doc ->
+      val existingIngDoc = existingDocs.documents.firstOrNull { doc ->
         doc.id == ING_DESTINATION_DOC_ID ||
           (doc.getString("accountLast4") == "2146" &&
             doc.getString("institutionName")?.contains("ING", ignoreCase = true) == true)
       }
+      val targetDocRef = existingIngDoc?.reference ?: docRef
+      docPath = targetDocRef.path
 
-      if (!alreadyPresent) {
-        val payload = mapOf(
-          "label" to "ING Bank N.V. SEPA",
-          "institutionName" to "ING Bank N.V.",
-          "railType" to PayoutRailType.SEPA.name,
-          "accountLast4" to "2146",
-          "routingHint" to "Route INGBLA2",
-          "currency" to CurrencyCode.EUR.name,
-          "primaryDefault" to existingDocs.isEmpty,
-          "verificationStatus" to VerificationStatus.VERIFIED.name,
-          "createdAt" to FieldValue.serverTimestamp(),
-          "updatedAt" to FieldValue.serverTimestamp(),
-        )
-        docRef.set(payload).await()
+      val batch = db.batch()
+      for (doc in existingDocs.documents) {
+        if (doc.id != targetDocRef.id && doc.getBoolean("primaryDefault") == true) {
+          batch.update(
+            doc.reference,
+            mapOf(
+              "primaryDefault" to false,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+          )
+        }
       }
+
+      val maskedHint = IbanValidator.buildMaskedRoutingHint(DEFAULT_ING_IBAN, DEFAULT_ING_BIC)
+      val mutableFields = mapOf(
+        "label" to "$DEFAULT_ING_HOLDER · ING IBAN",
+        "institutionName" to "ING Bank, Netherlands",
+        "railType" to PayoutRailType.SEPA.name,
+        "accountLast4" to "2146",
+        "routingHint" to maskedHint,
+        "currency" to CurrencyCode.EUR.name,
+        "primaryDefault" to true,
+        "verificationStatus" to VerificationStatus.VERIFIED.name,
+        "updatedAt" to FieldValue.serverTimestamp(),
+      )
+      if (existingIngDoc != null) {
+        batch.update(existingIngDoc.reference, mutableFields)
+      } else {
+        batch.set(
+          docRef,
+          mutableFields + ("createdAt" to FieldValue.serverTimestamp()),
+        )
+      }
+      batch.commit().await()
+      saveEncryptedIbanDetails(uid, targetDocRef.id, defaultIbanDetails)
 
       prefs?.edit()?.putBoolean(seedKey, true)?.apply()
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      handleFirestoreError(e, OperationType.CREATE, docPath)
+      handleFirestoreError(e, OperationType.WRITE, docPath)
       Result.failure(e)
     }
   }
@@ -727,6 +840,9 @@ class OistarsRepository(
     currency: CurrencyCode,
     verificationStatus: VerificationStatus,
     stripeExternalAccountId: String? = null,
+    iban: String? = null,
+    bic: String? = null,
+    accountHolderName: String? = null,
   ): Result<Unit> {
     var docPath = "users/unauthenticated/payout_destinations/$destinationId"
     return try {
@@ -734,7 +850,25 @@ class OistarsRepository(
       require(destinationId.isNotBlank()) { "Destination ID is required." }
       val cleanLabel = label.trim().take(60)
       val cleanInstitution = institutionName.trim().take(60)
-      val cleanLast4 = accountLast4.trim().filter { it.isLetterOrDigit() }.takeLast(4)
+      val cleanIban = iban?.let(IbanValidator::normalizeIban)?.takeIf { it.isNotEmpty() }
+      val cleanBic = bic?.let(IbanValidator::normalizeBic)?.takeIf { it.isNotEmpty() }
+      if (cleanIban != null) {
+        require(IbanValidator.isValidIban(cleanIban)) {
+          "Enter a valid IBAN (e.g., NL43INGB0006372146)."
+        }
+      }
+      if (cleanBic != null) {
+        require(IbanValidator.isValidBic(cleanBic)) {
+          "BIC/SWIFT must be 8 to 11 alphanumeric characters."
+        }
+      }
+      val cleanLast4 = cleanIban?.takeLast(4)
+        ?: accountLast4.trim().filter { it.isLetterOrDigit() }.takeLast(4)
+      val cleanHint = if (cleanIban != null) {
+        IbanValidator.buildMaskedRoutingHint(cleanIban, cleanBic)
+      } else {
+        routingHint?.trim()?.take(32)?.takeIf { it.isNotEmpty() }
+      }
       val cleanStripeExtId = stripeExternalAccountId?.trim()?.takeIf { it.isNotEmpty() }
       require(cleanLabel.length >= 2) { "Destination label must be at least 2 characters." }
       require(cleanInstitution.length >= 2) { "Institution name must be at least 2 characters." }
@@ -742,10 +876,10 @@ class OistarsRepository(
       require(
         !SensitiveInputValidator.containsDisallowedSensitiveData(cleanLabel) &&
           !SensitiveInputValidator.containsDisallowedSensitiveData(cleanInstitution) &&
-          !SensitiveInputValidator.containsDisallowedSensitiveData(routingHint) &&
+          !SensitiveInputValidator.containsDisallowedSensitiveData(cleanHint) &&
           !SensitiveInputValidator.containsDisallowedSensitiveData(cleanStripeExtId),
       ) {
-        "Do not store full PAN, CVC, IBAN, or secret keys. Enter only last 4 digits and a masked hint."
+        "Do not store full PAN, CVC, IBAN, or secret keys in plaintext fields."
       }
       if (cleanStripeExtId != null) {
         require(SensitiveInputValidator.isValidStripeExternalAccountId(cleanStripeExtId)) {
@@ -767,7 +901,7 @@ class OistarsRepository(
           label = cleanLabel,
           institutionName = cleanInstitution,
           last4 = cleanLast4,
-          routingHint = routingHint?.trim()?.take(32)?.takeIf { it.isNotEmpty() },
+          routingHint = cleanHint,
           currency = currency.name,
           primaryDefault = false,
         ).getOrThrow()
@@ -775,7 +909,6 @@ class OistarsRepository(
 
       val docRef = db.collection("users").document(uid).collection("payout_destinations").document(destinationId)
       docPath = docRef.path
-      val cleanHint = routingHint?.trim()?.take(32)?.takeIf { it.isNotEmpty() }
       val updates =
         mutableMapOf<String, Any>(
           "label" to cleanLabel,
@@ -789,6 +922,17 @@ class OistarsRepository(
           "stripeExternalAccountId" to (cleanStripeExtId ?: FieldValue.delete()),
         )
       docRef.update(updates).await()
+      if (cleanIban != null) {
+        saveEncryptedIbanDetails(
+          uid = uid,
+          destinationId = destinationId,
+          details = IbanDetails(
+            accountHolderName = accountHolderName?.trim()?.take(80).takeUnless { it.isNullOrBlank() } ?: cleanLabel,
+            iban = cleanIban,
+            bic = cleanBic,
+          ),
+        )
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -806,6 +950,7 @@ class OistarsRepository(
       val docRef = db.collection("users").document(uid).collection("payout_destinations").document(destinationId)
       docPath = docRef.path
       docRef.delete().await()
+      appContext?.let { IbanVaultStore.deleteIbanDetails(it, uid, destinationId) }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -1282,7 +1427,7 @@ class OistarsRepository(
           "accountLast4" to "4829",
           "routingHint" to "•••• 0210",
           "currency" to CurrencyCode.USD.name,
-          "primaryDefault" to true,
+          "primaryDefault" to false,
           "verificationStatus" to VerificationStatus.VERIFIED.name,
           "createdAt" to FieldValue.serverTimestamp(),
           "updatedAt" to FieldValue.serverTimestamp(),
@@ -1306,13 +1451,13 @@ class OistarsRepository(
       batch.set(
         dest3,
         mapOf(
-          "label" to "ING Bank N.V. SEPA",
-          "institutionName" to "ING Bank N.V.",
+          "label" to "$DEFAULT_ING_HOLDER · ING IBAN",
+          "institutionName" to "ING Bank, Netherlands",
           "railType" to PayoutRailType.SEPA.name,
           "accountLast4" to "2146",
-          "routingHint" to "Route INGBLA2",
+          "routingHint" to IbanValidator.buildMaskedRoutingHint(DEFAULT_ING_IBAN, DEFAULT_ING_BIC),
           "currency" to CurrencyCode.EUR.name,
-          "primaryDefault" to false,
+          "primaryDefault" to true,
           "verificationStatus" to VerificationStatus.VERIFIED.name,
           "createdAt" to FieldValue.serverTimestamp(),
           "updatedAt" to FieldValue.serverTimestamp(),
@@ -1359,6 +1504,15 @@ class OistarsRepository(
       )
 
       batch.commit().await()
+      saveEncryptedIbanDetails(
+        uid = uid,
+        destinationId = ING_DESTINATION_DOC_ID,
+        details = IbanDetails(
+          accountHolderName = DEFAULT_ING_HOLDER,
+          iban = DEFAULT_ING_IBAN,
+          bic = DEFAULT_ING_BIC,
+        ),
+      )
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -1368,12 +1522,354 @@ class OistarsRepository(
     }
   }
 
+  fun observeScheduledTransfers(userId: String): Flow<List<ScheduledTransfer>> = flow {
+    val uid = requireUserId()
+    check(uid == userId) { "Authenticated user mismatch." }
+    val path = "users/$uid/scheduled_transfers"
+    emitAll(
+      db.collection("users")
+        .document(uid)
+        .collection("scheduled_transfers")
+        .orderBy("nextRunEpochMs", Query.Direction.ASCENDING)
+        .snapshots()
+        .map { snapshot ->
+          snapshot.toObjects(
+            ScheduledTransfer::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+          )
+        }
+        .withFirestoreErrorLogging(uid, OperationType.LIST, path),
+    )
+  }
+
+  suspend fun createScheduledTransfer(
+    title: String,
+    txType: TransactionType,
+    amountCents: Long,
+    currency: CurrencyCode,
+    frequency: ScheduleFrequency,
+    sourceBlock: BankingBlock?,
+    targetBlock: BankingBlock? = null,
+    destination: PayoutDestination? = null,
+    beneficiaryName: String? = null,
+    category: String = "Recurring",
+    note: String? = null,
+    firstRunEpochMs: Long,
+    requiresApproval: Boolean = true,
+  ): Result<Unit> {
+    var docPath = "users/unauthenticated/scheduled_transfers"
+    return try {
+      val uid = requireUserId()
+      val cleanTitle = title.trim().take(80)
+      val cleanCategory = category.trim().ifBlank { "Recurring" }.take(40)
+      val cleanNote = note?.trim()?.take(200)?.takeIf { it.isNotEmpty() }
+      val cleanBeneficiary = beneficiaryName?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
+      require(cleanTitle.isNotEmpty()) { "Schedule title is required." }
+      require(txType in setOf(TransactionType.PAYOUT, TransactionType.BLOCK_TRANSFER, TransactionType.DEPOSIT)) {
+        "Invalid scheduled transaction type."
+      }
+      require(amountCents in 1L..100_000_000_00L) { "Amount must be greater than zero." }
+      require(
+        !SensitiveInputValidator.containsDisallowedSensitiveData(cleanTitle) &&
+          !SensitiveInputValidator.containsDisallowedSensitiveData(cleanNote) &&
+          !SensitiveInputValidator.containsDisallowedSensitiveData(cleanBeneficiary),
+      ) {
+        "Sensitive PAN, CVC, IBAN, or secret keys cannot be stored in schedules."
+      }
+      val docRef = db.collection("users").document(uid).collection("scheduled_transfers").document()
+      docPath = docRef.path
+      val payload = mapOf(
+        "title" to cleanTitle,
+        "txType" to txType.name,
+        "amountCents" to amountCents,
+        "currency" to currency.name,
+        "frequency" to frequency.name,
+        "sourceBlockId" to sourceBlock?.id?.takeIf { it.isNotBlank() },
+        "sourceBlockName" to sourceBlock?.blockName?.take(60)?.takeIf { it.isNotBlank() },
+        "targetBlockId" to targetBlock?.id?.takeIf { it.isNotBlank() },
+        "targetBlockName" to targetBlock?.blockName?.take(60)?.takeIf { it.isNotBlank() },
+        "destinationId" to destination?.id?.takeIf { it.isNotBlank() },
+        "destinationLabel" to destination?.label?.take(60)?.takeIf { it.isNotBlank() },
+        "beneficiaryName" to cleanBeneficiary,
+        "category" to cleanCategory,
+        "note" to cleanNote,
+        "nextRunEpochMs" to firstRunEpochMs.coerceAtLeast(1_000_000_000_000L),
+        "status" to ScheduleStatus.ACTIVE.name,
+        "requiresApproval" to requiresApproval,
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp(),
+      ).filterValues { it != null }
+      docRef.set(payload).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun toggleScheduledTransferStatus(
+    scheduleId: String,
+    newStatus: ScheduleStatus,
+  ): Result<Unit> {
+    var docPath = "users/unauthenticated/scheduled_transfers/$scheduleId"
+    return try {
+      val uid = requireUserId()
+      val docRef = db.collection("users").document(uid).collection("scheduled_transfers").document(scheduleId)
+      docPath = docRef.path
+      docRef.update(
+        mapOf(
+          "status" to newStatus.name,
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      ).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun deleteScheduledTransfer(scheduleId: String): Result<Unit> {
+    var docPath = "users/unauthenticated/scheduled_transfers/$scheduleId"
+    return try {
+      val uid = requireUserId()
+      val docRef = db.collection("users").document(uid).collection("scheduled_transfers").document(scheduleId)
+      docPath = docRef.path
+      docRef.delete().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun runScheduledTransferNow(
+    schedule: ScheduledTransfer,
+    blocks: List<BankingBlock>,
+    destinations: List<PayoutDestination>,
+    nowEpochMs: Long = System.currentTimeMillis(),
+  ): Result<TransactionStatus> {
+    var docPath = "users/unauthenticated/scheduled_transfers/${schedule.id}"
+    return try {
+      val uid = requireUserId()
+      val sourceBlock = schedule.sourceBlockId?.let { id -> blocks.firstOrNull { it.id == id } }
+      val targetBlock = schedule.targetBlockId?.let { id -> blocks.firstOrNull { it.id == id } }
+      val dest = schedule.destinationId?.let { id -> destinations.firstOrNull { it.id == id } }
+      val desiredStatus = if (schedule.requiresApproval && schedule.txTypeEnum == TransactionType.PAYOUT) {
+        TransactionStatus.PENDING
+      } else {
+        TransactionStatus.COMPLETED
+      }
+      val execResult = executeFinancialTransaction(
+        title = schedule.title,
+        txType = schedule.txTypeEnum,
+        amountCents = schedule.amountCents,
+        currency = schedule.currencyEnum,
+        sourceBlock = sourceBlock,
+        targetBlock = targetBlock,
+        destination = dest,
+        category = schedule.category,
+        note = buildString {
+          append("Scheduled ${schedule.frequencyEnum.label}")
+          schedule.beneficiaryName?.let { append(" • To: $it") }
+          schedule.note?.let { append(" • $it") }
+        }.take(200),
+        status = desiredStatus,
+      )
+      execResult.getOrThrow()
+
+      val nextRun = schedule.frequencyEnum.nextRunAfter(maxOf(nowEpochMs, schedule.nextRunEpochMs))
+      val docRef = db.collection("users").document(uid).collection("scheduled_transfers").document(schedule.id)
+      docPath = docRef.path
+      docRef.update(
+        mapOf(
+          "lastRunEpochMs" to nowEpochMs,
+          "nextRunEpochMs" to nextRun,
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      ).await()
+      Result.success(desiredStatus)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  fun observeBeneficiaries(userId: String): Flow<List<Beneficiary>> = flow {
+    val uid = requireUserId()
+    check(uid == userId) { "Authenticated user mismatch." }
+    val path = "users/$uid/beneficiaries"
+    emitAll(
+      db.collection("users")
+        .document(uid)
+        .collection("beneficiaries")
+        .orderBy("createdAt", Query.Direction.DESCENDING)
+        .snapshots()
+        .map { snapshot ->
+          snapshot.toObjects(
+            Beneficiary::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+          )
+        }
+        .withFirestoreErrorLogging(uid, OperationType.LIST, path),
+    )
+  }
+
+  suspend fun createBeneficiary(
+    name: String,
+    relationship: BeneficiaryRelationship,
+    bankName: String,
+    railType: PayoutRailType,
+    accountLast4: String,
+    routingHint: String?,
+    currency: CurrencyCode,
+    destinationId: String? = null,
+    defaultAmountCents: Long? = null,
+    trusted: Boolean = false,
+    notes: String? = null,
+    iban: String? = null,
+    bic: String? = null,
+  ): Result<Unit> {
+    var docPath = "users/unauthenticated/beneficiaries"
+    return try {
+      val uid = requireUserId()
+      val cleanName = name.trim().take(60)
+      val cleanBank = bankName.trim().take(60)
+      val cleanIban = iban?.let(IbanValidator::normalizeIban)?.takeIf { it.isNotEmpty() }
+      val cleanBic = bic?.let(IbanValidator::normalizeBic)?.takeIf { it.isNotEmpty() }
+      if (cleanIban != null) {
+        require(IbanValidator.isValidIban(cleanIban)) { "Enter a valid IBAN." }
+      }
+      if (cleanBic != null) {
+        require(IbanValidator.isValidBic(cleanBic)) { "BIC/SWIFT must be 8 to 11 alphanumeric characters." }
+      }
+      val cleanLast4 = cleanIban?.takeLast(4)
+        ?: accountLast4.trim().filter { it.isLetterOrDigit() }.takeLast(4)
+      val cleanHint = if (cleanIban != null) {
+        IbanValidator.buildMaskedRoutingHint(cleanIban, cleanBic)
+      } else {
+        routingHint?.trim()?.take(32)?.takeIf { it.isNotEmpty() }
+      }
+      val cleanNotes = notes?.trim()?.take(160)?.takeIf { it.isNotEmpty() }
+
+      require(cleanName.length >= 2) { "Beneficiary name must be at least 2 characters." }
+      require(cleanBank.length >= 2) { "Bank name must be at least 2 characters." }
+      require(cleanLast4.length == 4) { "Account last 4 must be 4 alphanumeric characters." }
+      require(
+        !SensitiveInputValidator.containsDisallowedSensitiveData(cleanName) &&
+          !SensitiveInputValidator.containsDisallowedSensitiveData(cleanBank) &&
+          !SensitiveInputValidator.containsDisallowedSensitiveData(cleanHint) &&
+          !SensitiveInputValidator.containsDisallowedSensitiveData(cleanNotes),
+      ) {
+        "Do not store full PAN or IBAN in plaintext fields. Use the encrypted IBAN field."
+      }
+      if (defaultAmountCents != null) {
+        require(defaultAmountCents in 1L..100_000_000_00L) { "Default amount out of range." }
+      }
+
+      val docRef = db.collection("users").document(uid).collection("beneficiaries").document()
+      docPath = docRef.path
+      val payload = mapOf(
+        "name" to cleanName,
+        "relationship" to relationship.name,
+        "bankName" to cleanBank,
+        "railType" to railType.name,
+        "accountLast4" to cleanLast4,
+        "routingHint" to cleanHint,
+        "currency" to currency.name,
+        "destinationId" to destinationId?.takeIf { it.isNotBlank() },
+        "defaultAmountCents" to defaultAmountCents,
+        "trusted" to trusted,
+        "notes" to cleanNotes,
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp(),
+      ).filterValues { it != null }
+      docRef.set(payload).await()
+      if (cleanIban != null) {
+        saveEncryptedIbanDetails(
+          uid = uid,
+          destinationId = "ben_${docRef.id}",
+          details = IbanDetails(
+            accountHolderName = cleanName,
+            iban = cleanIban,
+            bic = cleanBic,
+          ),
+        )
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun toggleBeneficiaryTrusted(beneficiaryId: String, trusted: Boolean): Result<Unit> {
+    var docPath = "users/unauthenticated/beneficiaries/$beneficiaryId"
+    return try {
+      val uid = requireUserId()
+      val docRef = db.collection("users").document(uid).collection("beneficiaries").document(beneficiaryId)
+      docPath = docRef.path
+      docRef.update(
+        mapOf(
+          "trusted" to trusted,
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      ).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun deleteBeneficiary(beneficiaryId: String): Result<Unit> {
+    var docPath = "users/unauthenticated/beneficiaries/$beneficiaryId"
+    return try {
+      val uid = requireUserId()
+      val docRef = db.collection("users").document(uid).collection("beneficiaries").document(beneficiaryId)
+      docPath = docRef.path
+      docRef.delete().await()
+      appContext?.let { IbanVaultStore.deleteIbanDetails(it, uid, "ben_$beneficiaryId") }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  private fun saveEncryptedIbanDetails(uid: String, destinationId: String, details: IbanDetails) {
+    val ctx = appContext ?: return
+    val crypto = cryptoManager
+    if (crypto != null) {
+      IbanVaultStore.saveIbanDetails(ctx, uid, destinationId, details, crypto)
+    } else {
+      IbanVaultStore.saveIbanDetails(ctx, uid, destinationId, details)
+    }
+  }
+
   fun Timestamp?.fallbackDateMillis(): Long = this?.toDate()?.time ?: System.currentTimeMillis()
 
   private companion object {
     const val ING_DESTINATION_DOC_ID = "ing_bank_nv_2146"
+    const val DEFAULT_ING_HOLDER = "Jürgen Paul Westerveld"
+    const val DEFAULT_ING_IBAN = "NL43INGB0006372146"
+    const val DEFAULT_ING_BIC = "INGBLA2XXX"
     const val RAIL_SEED_PREFS = "oistars_rail_seeds"
-    const val ING_SEED_PREFIX = "ing_nv_2146_seeded_"
+    const val ING_SEED_PREFIX = "ing_nv_2146_iban_v3_seeded_"
     val EMAIL_REGEX = Regex("^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$")
   }
 }

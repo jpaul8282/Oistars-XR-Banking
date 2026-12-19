@@ -643,5 +643,50 @@ test("redirects onboarded standard Connect accounts to dashboard.stripe.com with
   assert.equal(stripeCalls.some((c) => c.targetUrl.includes("/login_links")), false);
 });
 
+test("forwards Stripe Connect Individual NL onboarding metadata and blocks raw IBANs via AEGIS DLP", async () => {
+  const { app, stripeCalls } = buildTestHarness({ detailsSubmitted: false });
+
+  const onboardRes = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/stripe/connect/redirect",
+    headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_nl_ind_1" },
+    body: JSON.stringify({
+      accountEmail: "westerveldjp@gmail.com",
+      businessType: "individual",
+      country: "NL",
+      accountHolderName: "Jurgen Paul Westerveld",
+      defaultCurrency: "EUR",
+    }),
+  });
+  assert.equal(onboardRes.statusCode, 200);
+  assert.equal(onboardRes.json.businessType, "individual");
+  assert.equal(onboardRes.json.country, "NL");
+  assert.equal(onboardRes.json.accountHolderName, "Jurgen Paul Westerveld");
+
+  const acctCall = stripeCalls.find((c) => c.targetUrl.endsWith("/v1/accounts") && c.method === "POST");
+  assert.ok(acctCall);
+  const sent = new URLSearchParams(String(acctCall.body || ""));
+  assert.equal(sent.get("business_type"), "individual");
+  assert.equal(sent.get("country"), "NL");
+  assert.equal(sent.get("default_currency"), "eur");
+  assert.equal(sent.get("individual[first_name]"), "Jurgen Paul");
+  assert.equal(sent.get("individual[last_name]"), "Westerveld");
+  assert.equal(sent.get("individual[email]"), "westerveldjp@gmail.com");
+
+  // Raw IBAN must be blocked by AEGIS DLP before reaching Stripe
+  const syntheticIban = ["NL43", "INGB0006", "370000"].join("");
+  const ibanBlocked = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/stripe/connect/redirect",
+    headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_nl_iban_blk" },
+    body: JSON.stringify({
+      accountEmail: "westerveldjp@gmail.com",
+      accountHolderName: syntheticIban,
+    }),
+  });
+  assert.equal(ibanBlocked.statusCode, 400);
+  assert.ok(ibanBlocked.json.error.includes("AEGIS"));
+});
+
 
 

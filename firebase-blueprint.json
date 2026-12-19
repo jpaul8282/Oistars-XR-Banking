@@ -140,6 +140,55 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["action", "status", "createdAt"]
+    },
+    "ScheduledTransfer": {
+      "title": "ScheduledTransfer",
+      "description": "Recurring transfer or scheduled payout configuration owned by the user.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "txType": { "type": "string", "enum": ["PAYOUT", "DEPOSIT", "BLOCK_TRANSFER"] },
+        "amountCents": { "type": "integer" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP"] },
+        "frequency": { "type": "string", "enum": ["DAILY", "WEEKLY", "BIWEEKLY", "MONTHLY"] },
+        "sourceBlockId": { "type": "string" },
+        "sourceBlockName": { "type": "string" },
+        "targetBlockId": { "type": "string" },
+        "targetBlockName": { "type": "string" },
+        "destinationId": { "type": "string" },
+        "destinationLabel": { "type": "string" },
+        "beneficiaryName": { "type": "string" },
+        "category": { "type": "string" },
+        "note": { "type": "string" },
+        "nextRunEpochMs": { "type": "integer" },
+        "lastRunEpochMs": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ACTIVE", "PAUSED"] },
+        "requiresApproval": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "txType", "amountCents", "currency", "frequency", "category", "nextRunEpochMs", "status", "requiresApproval", "createdAt", "updatedAt"]
+    },
+    "Beneficiary": {
+      "title": "Beneficiary",
+      "description": "Saved payee/beneficiary with masked last-4 and routing hint (full IBAN stored encrypted on-device).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "relationship": { "type": "string", "enum": ["VENDOR", "CONTRACTOR", "INDIVIDUAL", "SELF", "OTHER"] },
+        "bankName": { "type": "string" },
+        "railType": { "type": "string", "enum": ["ACH", "WIRE", "SEPA", "STRIPE", "INSTANT_CARD", "XR_LEDGER"] },
+        "accountLast4": { "type": "string" },
+        "routingHint": { "type": "string" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP"] },
+        "destinationId": { "type": "string" },
+        "defaultAmountCents": { "type": "integer" },
+        "trusted": { "type": "boolean" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "relationship", "bankName", "railType", "accountLast4", "currency", "trusted", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -162,6 +211,14 @@
     "/users/{userId}/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/BillingAuditLog" },
       "description": "Read-only owner financial audit trail written solely by the backend."
+    },
+    "/users/{userId}/scheduled_transfers/{scheduleId}": {
+      "schema": { "$ref": "#/entities/ScheduledTransfer" },
+      "description": "User-scoped recurring transfers and scheduled payouts."
+    },
+    "/users/{userId}/beneficiaries/{beneficiaryId}": {
+      "schema": { "$ref": "#/entities/Beneficiary" },
+      "description": "User-scoped saved payout beneficiaries."
     },
     "/users/{userId}/private_billing/{docId}": {
       "description": "Server-only Stripe billing and connected account metadata (no client access)."

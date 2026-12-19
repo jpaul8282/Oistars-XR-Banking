@@ -45,6 +45,8 @@ import com.example.data.model.BankingBlock
 import com.example.data.model.BlockStatus
 import com.example.data.model.BlockType
 import com.example.data.model.CurrencyCode
+import com.example.data.model.IbanDetails
+import com.example.data.model.IbanValidator
 import com.example.data.model.PayoutDestination
 import com.example.data.model.PayoutRailType
 import com.example.data.model.SensitiveInputValidator
@@ -290,6 +292,7 @@ fun PayoutDestinationDialog(
   defaultCurrency: CurrencyCode,
   initialRail: PayoutRailType = PayoutRailType.ACH,
   isBackendConfigured: Boolean = false,
+  existingIban: IbanDetails? = null,
   onDismiss: () -> Unit,
   onConfirmCreate: (
     label: String,
@@ -301,7 +304,7 @@ fun PayoutDestinationDialog(
     primaryDefault: Boolean,
     stripeExternalAccountId: String?,
     stripeBankToken: String?,
-  ) -> Unit,
+  ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
   onConfirmUpdate: (
     id: String,
     label: String,
@@ -311,18 +314,53 @@ fun PayoutDestinationDialog(
     routingHint: String?,
     currency: CurrencyCode,
     stripeExternalAccountId: String?,
-  ) -> Unit,
+  ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+  onConfirmCreateWithIban: ((
+    label: String,
+    institution: String,
+    rail: PayoutRailType,
+    last4: String,
+    routingHint: String?,
+    currency: CurrencyCode,
+    primaryDefault: Boolean,
+    stripeExternalAccountId: String?,
+    stripeBankToken: String?,
+    iban: String?,
+    bic: String?,
+    accountHolderName: String?,
+  ) -> Unit)? = null,
+  onConfirmUpdateWithIban: ((
+    id: String,
+    label: String,
+    institution: String,
+    rail: PayoutRailType,
+    last4: String,
+    routingHint: String?,
+    currency: CurrencyCode,
+    stripeExternalAccountId: String?,
+    iban: String?,
+    bic: String?,
+    accountHolderName: String?,
+  ) -> Unit)? = null,
 ) {
   var label by remember(existing, initialRail) {
     mutableStateOf(
       existing?.label
-        ?: if (initialRail == PayoutRailType.STRIPE) "Stripe Connect Treasury" else "",
+        ?: when (initialRail) {
+          PayoutRailType.STRIPE -> "Stripe Connect Treasury"
+          PayoutRailType.SEPA -> "Jürgen Paul Westerveld · ING IBAN"
+          else -> ""
+        },
     )
   }
   var institution by remember(existing, initialRail) {
     mutableStateOf(
       existing?.institutionName
-        ?: if (initialRail == PayoutRailType.STRIPE) "Stripe Express Treasury" else "",
+        ?: when (initialRail) {
+          PayoutRailType.STRIPE -> "Stripe Express Treasury"
+          PayoutRailType.SEPA -> "ING Bank, Netherlands"
+          else -> ""
+        },
     )
   }
   var rail by remember(existing, initialRail) {
@@ -333,8 +371,24 @@ fun PayoutDestinationDialog(
   var stripeAccountOrToken by remember(existing) {
     mutableStateOf(existing?.stripeExternalAccountId ?: "")
   }
-  var currency by remember(existing) { mutableStateOf(existing?.currencyEnum ?: defaultCurrency) }
-  var primaryDefault by remember(existing) { mutableStateOf(existing?.primaryDefault ?: false) }
+  var accountHolderName by remember(existing, existingIban) {
+    mutableStateOf(existingIban?.accountHolderName ?: "")
+  }
+  var ibanInput by remember(existing, existingIban) {
+    mutableStateOf(existingIban?.iban?.let(IbanValidator::formatIban) ?: "")
+  }
+  var bicInput by remember(existing, existingIban) {
+    mutableStateOf(existingIban?.bic ?: "")
+  }
+  var currency by remember(existing, initialRail) {
+    mutableStateOf(
+      existing?.currencyEnum
+        ?: if (initialRail == PayoutRailType.SEPA) CurrencyCode.EUR else defaultCurrency,
+    )
+  }
+  var primaryDefault by remember(existing, initialRail) {
+    mutableStateOf(existing?.primaryDefault ?: (initialRail == PayoutRailType.SEPA))
+  }
   var errorText by remember { mutableStateOf<String?>(null) }
 
   AlertDialog(
@@ -344,6 +398,7 @@ fun PayoutDestinationDialog(
         text = when {
           existing != null -> "Edit Payout Destination"
           rail == PayoutRailType.STRIPE -> "Link Stripe Payout Destination"
+          rail == PayoutRailType.SEPA -> "Link IBAN Payout Destination"
           else -> "Add Payout Destination"
         },
         style = MaterialTheme.typography.headlineSmall,
@@ -362,8 +417,11 @@ fun PayoutDestinationDialog(
           label = { Text("Destination Label") },
           placeholder = {
             Text(
-              if (rail == PayoutRailType.STRIPE) "e.g., Stripe Connect Treasury"
-              else "e.g., Chase Operating Checking",
+              when (rail) {
+                PayoutRailType.STRIPE -> "e.g., Stripe Connect Treasury"
+                PayoutRailType.SEPA -> "e.g., Jürgen Paul Westerveld · ING IBAN"
+                else -> "e.g., Chase Operating Checking"
+              },
             )
           },
           singleLine = true,
@@ -375,8 +433,11 @@ fun PayoutDestinationDialog(
           label = { Text("Bank or Settlement Institution") },
           placeholder = {
             Text(
-              if (rail == PayoutRailType.STRIPE) "e.g., Stripe Express Treasury"
-              else "e.g., JPMorgan Chase",
+              when (rail) {
+                PayoutRailType.STRIPE -> "e.g., Stripe Express Treasury"
+                PayoutRailType.SEPA -> "e.g., ING Bank, Netherlands"
+                else -> "e.g., JPMorgan Chase"
+              },
             )
           },
           singleLine = true,
@@ -396,12 +457,108 @@ fun PayoutDestinationDialog(
                 errorText = null
                 if (item == PayoutRailType.STRIPE && institution.isBlank()) {
                   institution = "Stripe Express Treasury"
+                } else if (item == PayoutRailType.SEPA) {
+                  currency = CurrencyCode.EUR
+                  if (institution.isBlank()) institution = "ING Bank, Netherlands"
                 }
               },
               label = { Text(item.label) },
               modifier = Modifier.testTag("rail_chip_${item.name.lowercase()}"),
             )
           }
+        }
+
+        if (rail == PayoutRailType.SEPA) {
+          Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(
+              modifier = Modifier.padding(10.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Text(
+                text = "IBAN & BIC are validated via ISO 13616 Mod-97 and encrypted on-device with AES-256-GCM. Only masked last-4 and BIC sync to cloud.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+              )
+              if (existing == null) {
+                FilterChip(
+                  selected = IbanValidator.normalizeIban(ibanInput) == "NL43INGB0006372146",
+                  onClick = {
+                    accountHolderName = "Jürgen Paul Westerveld"
+                    label = "Jürgen Paul Westerveld · ING IBAN"
+                    institution = "ING Bank, Netherlands"
+                    ibanInput = "NL43 INGB 0006 3721 46"
+                    bicInput = "INGBLA2XXX"
+                    last4 = "2146"
+                    routingHint = IbanValidator.buildMaskedRoutingHint("NL43INGB0006372146", "INGBLA2XXX")
+                    currency = CurrencyCode.EUR
+                    primaryDefault = true
+                    errorText = null
+                  },
+                  label = { Text("Fill ING NL · Jürgen Paul Westerveld") },
+                  modifier = Modifier.testTag("prefill_ing_iban_chip"),
+                )
+              }
+            }
+          }
+
+          OutlinedTextField(
+            value = accountHolderName,
+            onValueChange = { accountHolderName = it.take(80); errorText = null },
+            label = { Text("Legal Account Holder") },
+            placeholder = { Text("Jürgen Paul Westerveld") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("destination_holder_input"),
+          )
+
+          OutlinedTextField(
+            value = ibanInput,
+            onValueChange = { raw ->
+              val filtered = raw.filter { it.isLetterOrDigit() || it == ' ' }.uppercase().take(42)
+              ibanInput = filtered
+              val normalized = IbanValidator.normalizeIban(filtered)
+              if (normalized.length >= 4) {
+                last4 = normalized.takeLast(4)
+                routingHint = IbanValidator.buildMaskedRoutingHint(normalized, bicInput)
+              }
+              errorText = null
+            },
+            label = { Text("IBAN") },
+            placeholder = { Text("NL43 INGB 0006 3721 46") },
+            supportingText = {
+              val normalized = IbanValidator.normalizeIban(ibanInput)
+              val statusHint = when {
+                normalized.isEmpty() -> "Enter full IBAN (e.g., NL43INGB0006372146)"
+                IbanValidator.isValidIban(normalized) -> "Valid ISO 13616 IBAN · Masked: ${IbanValidator.maskIban(normalized)}"
+                else -> "Checking ISO 13616 Mod-97 checksum..."
+              }
+              Text(statusHint)
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("destination_iban_input"),
+          )
+
+          OutlinedTextField(
+            value = bicInput,
+            onValueChange = { raw ->
+              val clean = raw.filter { it.isLetterOrDigit() }.uppercase().take(11)
+              bicInput = clean
+              val normalizedIban = IbanValidator.normalizeIban(ibanInput)
+              if (normalizedIban.length >= 4) {
+                routingHint = IbanValidator.buildMaskedRoutingHint(normalizedIban, clean)
+              }
+              errorText = null
+            },
+            label = { Text("BIC / SWIFT") },
+            placeholder = { Text("INGBLA2XXX") },
+            supportingText = { Text("8–11 character bank identifier code") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("destination_bic_input"),
+          )
         }
 
         if (rail == PayoutRailType.STRIPE) {
@@ -451,7 +608,7 @@ fun PayoutDestinationDialog(
             onValueChange = { routingHint = it.take(32) },
             label = { Text("Routing Hint") },
             placeholder = {
-              Text(if (rail == PayoutRailType.STRIPE) "Stripe Connect" else "Route INGBLA2")
+              Text(if (rail == PayoutRailType.STRIPE) "Stripe Connect" else "NL43••2146 · BIC INGBLA2XXX")
             },
             singleLine = true,
             modifier = Modifier.weight(1.4f).testTag("destination_routing_input"),
@@ -531,13 +688,47 @@ fun PayoutDestinationDialog(
             }
           }
 
-          if (!isTokenInput && last4.trim().length != 4) {
+          val normalizedIban = if (rail == PayoutRailType.SEPA) {
+            IbanValidator.normalizeIban(ibanInput).takeIf { it.isNotEmpty() }
+          } else {
+            null
+          }
+          val normalizedBic = if (rail == PayoutRailType.SEPA) {
+            IbanValidator.normalizeBic(bicInput).takeIf { it.isNotEmpty() }
+          } else {
+            null
+          }
+          val normalizedHolder = if (rail == PayoutRailType.SEPA) {
+            accountHolderName.trim().take(80).takeIf { it.isNotEmpty() }
+          } else {
+            null
+          }
+
+          if (rail == PayoutRailType.SEPA && (normalizedIban != null || normalizedBic != null)) {
+            if (normalizedIban == null || !IbanValidator.isValidIban(normalizedIban)) {
+              errorText = "Enter a valid IBAN (ISO 13616 Mod-97 check failed)."
+              return@Button
+            }
+            if (normalizedBic != null && !IbanValidator.isValidBic(normalizedBic)) {
+              errorText = "BIC/SWIFT must be 8 to 11 alphanumeric characters."
+              return@Button
+            }
+          }
+
+          val derivedLast4 = normalizedIban?.takeLast(4) ?: last4.trim()
+          val derivedHint = if (normalizedIban != null) {
+            IbanValidator.buildMaskedRoutingHint(normalizedIban, normalizedBic)
+          } else {
+            routingHint.trim().takeIf { it.isNotEmpty() }
+          }
+
+          if (!isTokenInput && derivedLast4.length != 4) {
             errorText = "Account last 4 must be exactly 4 characters."
             return@Button
           }
           if (SensitiveInputValidator.containsDisallowedSensitiveData(label) ||
             SensitiveInputValidator.containsDisallowedSensitiveData(institution) ||
-            SensitiveInputValidator.containsDisallowedSensitiveData(routingHint)
+            SensitiveInputValidator.containsDisallowedSensitiveData(derivedHint)
           ) {
             errorText = "Enter only last 4 digits and a masked hint—never full card, IBAN, or secret keys."
             return@Button
@@ -545,31 +736,64 @@ fun PayoutDestinationDialog(
 
           val finalExtId = if (rail == PayoutRailType.STRIPE && isExternalIdInput) trimmedStripeInput else null
           val finalToken = if (rail == PayoutRailType.STRIPE && isTokenInput) trimmedStripeInput else null
-          val resolvedLast4 = last4.trim().ifBlank { "0000" }
+          val resolvedLast4 = derivedLast4.ifBlank { "0000" }
 
           if (existing == null) {
-            onConfirmCreate(
-              label.trim(),
-              institution.trim(),
-              rail,
-              resolvedLast4,
-              routingHint.trim().takeIf { it.isNotEmpty() },
-              currency,
-              primaryDefault,
-              finalExtId,
-              finalToken,
-            )
+            if (onConfirmCreateWithIban != null) {
+              onConfirmCreateWithIban(
+                label.trim(),
+                institution.trim(),
+                rail,
+                resolvedLast4,
+                derivedHint,
+                currency,
+                primaryDefault,
+                finalExtId,
+                finalToken,
+                normalizedIban,
+                normalizedBic,
+                normalizedHolder,
+              )
+            } else {
+              onConfirmCreate(
+                label.trim(),
+                institution.trim(),
+                rail,
+                resolvedLast4,
+                derivedHint,
+                currency,
+                primaryDefault,
+                finalExtId,
+                finalToken,
+              )
+            }
           } else {
-            onConfirmUpdate(
-              existing.id,
-              label.trim(),
-              institution.trim(),
-              rail,
-              resolvedLast4,
-              routingHint.trim().takeIf { it.isNotEmpty() },
-              currency,
-              finalExtId,
-            )
+            if (onConfirmUpdateWithIban != null) {
+              onConfirmUpdateWithIban(
+                existing.id,
+                label.trim(),
+                institution.trim(),
+                rail,
+                resolvedLast4,
+                derivedHint,
+                currency,
+                finalExtId,
+                normalizedIban,
+                normalizedBic,
+                normalizedHolder,
+              )
+            } else {
+              onConfirmUpdate(
+                existing.id,
+                label.trim(),
+                institution.trim(),
+                rail,
+                resolvedLast4,
+                derivedHint,
+                currency,
+                finalExtId,
+              )
+            }
           }
           onDismiss()
         },

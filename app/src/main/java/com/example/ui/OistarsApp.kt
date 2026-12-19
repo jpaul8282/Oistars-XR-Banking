@@ -31,10 +31,10 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,39 +61,35 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.xr.compose.platform.LocalSession
 import androidx.xr.compose.platform.LocalSpatialCapabilities
-import androidx.xr.compose.spatial.Orbiter
-import androidx.xr.compose.spatial.OrbiterPosition
-import androidx.xr.compose.spatial.Subspace
-import androidx.xr.compose.subspace.SpatialColumn
-import androidx.xr.compose.subspace.SpatialPanel
-import androidx.xr.compose.subspace.SpatialRow
-import androidx.xr.compose.subspace.layout.SubspaceModifier
-import androidx.xr.compose.subspace.layout.height
-import androidx.xr.compose.subspace.layout.movable
-import androidx.xr.compose.subspace.layout.resizable
-import androidx.xr.compose.subspace.layout.width
-import androidx.xr.compose.unit.DpVolumeOffset
 import androidx.xr.scenecore.scene
 import com.example.R
 import com.example.auth.AuthScreen
+import com.example.auth.AutoLockTimeout
 import com.example.auth.BiometricAuthManager
 import com.example.auth.BiometricLockScreen
+import com.example.auth.SessionSecurityManager
 import com.example.auth.signOut
 import com.example.data.firebase.OistarsRepository
 import com.example.data.model.BankTransaction
 import com.example.data.model.BankingBlock
+import com.example.data.model.Beneficiary
 import com.example.data.model.CurrencyCode
 import com.example.data.model.PayoutDestination
 import com.example.data.model.PayoutRailType
@@ -103,24 +99,25 @@ import com.example.data.network.BillingBackendClient
 import com.example.security.AegisDecision
 import com.example.security.AegisSecurityLayer
 import com.example.security.AegisVerdict
+import com.example.ui.screens.BeneficiaryEditorDialog
 import com.example.ui.screens.BlockEditorDialog
 import com.example.ui.screens.ExecuteTransactionDialog
 import com.example.ui.screens.PayoutDestinationDialog
 import com.example.ui.screens.PayoutDestinationsScreen
 import com.example.ui.screens.ProfileSettingsScreen
+import com.example.ui.screens.ScheduleTransferDialog
 import com.example.ui.screens.SpatialVaultScreen
 import com.example.ui.screens.TransactionDetailDialog
 import com.example.ui.screens.TransactionHistoryScreen
 import com.example.ui.state.AppSection
 import com.example.ui.state.OistarsViewModel
 import com.example.ui.state.UiState
-import com.example.ui.xr.SpatialIncomeExpenseTrendChart3D
-import com.example.ui.xr.TrendTimeWindow
+import kotlinx.coroutines.delay
+import com.example.ui.xr.SpatialXrDashboardSubspace
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
 
 @Composable
@@ -181,20 +178,103 @@ private fun OistarsAuthenticatedShell(
   val blocksState by viewModel.bankingBlocksState.collectAsStateWithLifecycle()
   val destinationsState by viewModel.payoutDestinationsState.collectAsStateWithLifecycle()
   val transactionsState by viewModel.transactionsState.collectAsStateWithLifecycle()
+  val scheduledTransfersState by viewModel.scheduledTransfersState.collectAsStateWithLifecycle()
+  val beneficiariesState by viewModel.beneficiariesState.collectAsStateWithLifecycle()
+  val ibanDetailsMap by viewModel.ibanDetailsMap.collectAsStateWithLifecycle()
 
   val profile = (profileState as? UiState.Success)?.data
   val blocks = (blocksState as? UiState.Success)?.data.orEmpty()
   val destinations = (destinationsState as? UiState.Success)?.data.orEmpty()
   val transactions = (transactionsState as? UiState.Success)?.data.orEmpty()
+  val schedules = (scheduledTransfersState as? UiState.Success)?.data.orEmpty()
+  val beneficiaries = (beneficiariesState as? UiState.Success)?.data.orEmpty()
+  val pendingPayouts = remember(transactions) {
+    transactions.filter { it.statusEnum == TransactionStatus.PENDING && it.txTypeEnum == TransactionType.PAYOUT }
+  }
   val defaultCurrency = profile?.currencyEnum ?: CurrencyCode.USD
 
+  // Single Session Unlock with configurable Auto-Lock Timer
   val biometricGateRequired = profile?.biometricGateEnabled != false
   var isVaultUnlocked by rememberSaveable(uid) { mutableStateOf(false) }
+  var autoLockTimeout by remember(uid) {
+    mutableStateOf(SessionSecurityManager.getAutoLockTimeout(context, uid))
+  }
+  var lastActiveEpochMs by rememberSaveable(uid) { mutableStateOf(0L) }
+  var nowEpochMs by remember { mutableStateOf(System.currentTimeMillis()) }
+  var backgroundedSincePause by rememberSaveable(uid) { mutableStateOf(false) }
+  val memberDisplayName = profile?.displayName ?: firebaseUser.displayName ?: "Oistars Member"
+  val isSessionUnlocked = !biometricGateRequired || isVaultUnlocked
+
+  val lockSessionNow: () -> Unit = {
+    isVaultUnlocked = false
+    lastActiveEpochMs = 0L
+    backgroundedSincePause = false
+  }
+
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner, biometricGateRequired, autoLockTimeout) {
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_PAUSE -> {
+          if (isVaultUnlocked) {
+            backgroundedSincePause = true
+          }
+        }
+        Lifecycle.Event.ON_RESUME -> {
+          val now = System.currentTimeMillis()
+          nowEpochMs = now
+          if (biometricGateRequired && isVaultUnlocked && backgroundedSincePause) {
+            if (SessionSecurityManager.shouldAutoLock(lastActiveEpochMs, now, autoLockTimeout, returnedFromBackground = true)) {
+              lockSessionNow()
+            } else {
+              lastActiveEpochMs = now
+            }
+          }
+          backgroundedSincePause = false
+        }
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  LaunchedEffect(isVaultUnlocked, biometricGateRequired, autoLockTimeout) {
+    if (isVaultUnlocked && biometricGateRequired && autoLockTimeout != AutoLockTimeout.ON_EXIT) {
+      while (isVaultUnlocked) {
+        delay(1000L)
+        val now = System.currentTimeMillis()
+        nowEpochMs = now
+        if (SessionSecurityManager.shouldAutoLock(lastActiveEpochMs, now, autoLockTimeout, returnedFromBackground = false)) {
+          lockSessionNow()
+          break
+        }
+      }
+    }
+  }
+
+  val sessionCountdownLabel = remember(nowEpochMs, lastActiveEpochMs, autoLockTimeout, isSessionUnlocked) {
+    if (!biometricGateRequired) {
+      "Disabled"
+    } else if (isSessionUnlocked) {
+      val rem = SessionSecurityManager.remainingMillis(lastActiveEpochMs, nowEpochMs, autoLockTimeout)
+      SessionSecurityManager.formatCountdown(rem, autoLockTimeout)
+    } else {
+      null
+    }
+  }
 
   if (biometricGateRequired && !isVaultUnlocked) {
     BiometricLockScreen(
-      userDisplayName = profile?.displayName ?: firebaseUser.displayName ?: "Oistars Member",
-      onUnlocked = { isVaultUnlocked = true },
+      userId = uid,
+      userDisplayName = memberDisplayName,
+      onUnlocked = {
+        val now = System.currentTimeMillis()
+        lastActiveEpochMs = now
+        nowEpochMs = now
+        backgroundedSincePause = false
+        isVaultUnlocked = true
+      },
       onSignOut = {
         viewModel.clearLocalCacheOnSignOut()
         signOut(credentialManager = credentialManager, scope = scope)
@@ -211,6 +291,9 @@ private fun OistarsAuthenticatedShell(
   var initialDestinationRail by remember { mutableStateOf(PayoutRailType.ACH) }
   var showTxDialog by remember { mutableStateOf(false) }
   var initialTxType by remember { mutableStateOf(TransactionType.PAYOUT) }
+  var showScheduleDialog by remember { mutableStateOf(false) }
+  var scheduleInitialBeneficiary by remember { mutableStateOf<Beneficiary?>(null) }
+  var showBeneficiaryDialog by remember { mutableStateOf(false) }
   var inspectingTx by remember { mutableStateOf<BankTransaction?>(null) }
 
   val pendingStripeRedirectUrl by viewModel.pendingStripeRedirectUrl.collectAsStateWithLifecycle()
@@ -317,51 +400,114 @@ private fun OistarsAuthenticatedShell(
           showTxDialog = true
         },
         onOpenPayoutRails = { viewModel.selectSection(AppSection.PAYOUT_RAILS) },
+        onOpenScheduleDialog = {
+          scheduleInitialBeneficiary = null
+          showScheduleDialog = true
+        },
         onInitializeStarterVault = viewModel::initializeStarterVault,
         modifier = contentModifier,
       )
 
-      AppSection.PAYOUT_RAILS -> PayoutDestinationsScreen(
-        destinationsState = destinationsState,
-        isBackendConfigured = viewModel.isBackendConfigured,
-        isStripeRedirectConfigured = viewModel.isStripeRedirectAvailable,
-        defaultStripeEmail = profile?.email ?: firebaseUser.email.orEmpty(),
-        onAddDestination = {
-          editingDestination = null
-          initialDestinationRail = PayoutRailType.ACH
-          showDestinationDialog = true
-        },
-        onLinkStripeDestination = {
-          editingDestination = null
-          initialDestinationRail = PayoutRailType.STRIPE
-          showDestinationDialog = true
-        },
-        onSyncStripeDestinations = viewModel::syncStripePayoutDestinations,
-        onOpenStripeAccount = { email ->
-          runWithBiometricGuard(
-            title = "Authorize Stripe Redirect",
-            subtitle = "Confirm identity before opening Stripe Connect account",
-          ) {
-            viewModel.openStripeBackedAccount(email)
-          }
-        },
-        onEditDestination = { dest ->
-          editingDestination = dest
-          initialDestinationRail = dest.railEnum
-          showDestinationDialog = true
-        },
-        onSetPrimary = { dest ->
-          viewModel.setPrimaryPayoutDestination(dest.id, dest.label)
-        },
-        onDeleteDestination = { dest ->
-          viewModel.deletePayoutDestination(dest.id, dest.label)
-        },
-        onInitiatePayout = {
-          initialTxType = TransactionType.PAYOUT
-          showTxDialog = true
-        },
-        modifier = contentModifier,
-      )
+      AppSection.PAYOUT_RAILS -> {
+        PayoutDestinationsScreen(
+          destinationsState = destinationsState,
+          isBackendConfigured = viewModel.isBackendConfigured,
+          isStripeRedirectConfigured = viewModel.isStripeRedirectAvailable,
+          defaultStripeEmail = profile?.email ?: firebaseUser.email.orEmpty(),
+          ibanDetailsByDestId = ibanDetailsMap,
+          defaultCurrency = defaultCurrency,
+          beneficiaries = beneficiaries,
+          pendingPayouts = pendingPayouts,
+          schedules = schedules,
+          onAddDestination = {
+            editingDestination = null
+            initialDestinationRail = PayoutRailType.ACH
+            showDestinationDialog = true
+          },
+          onAddIbanDestination = {
+            editingDestination = null
+            initialDestinationRail = PayoutRailType.SEPA
+            showDestinationDialog = true
+          },
+          onLinkStripeDestination = {
+            editingDestination = null
+            initialDestinationRail = PayoutRailType.STRIPE
+            showDestinationDialog = true
+          },
+          onSyncStripeDestinations = viewModel::syncStripePayoutDestinations,
+          onOpenStripeAccount = { email ->
+            runWithBiometricGuard(
+              title = "Authorize Stripe Redirect",
+              subtitle = "Confirm identity before opening Stripe Connect account",
+            ) {
+              viewModel.openStripeBackedAccount(
+                accountEmail = email,
+                businessType = "individual",
+                country = "NL",
+                accountHolderName = "Jürgen Paul Westerveld",
+                defaultCurrency = "EUR",
+              )
+            }
+          },
+          onEditDestination = { dest ->
+            editingDestination = dest
+            initialDestinationRail = dest.railEnum
+            showDestinationDialog = true
+          },
+          onSetPrimary = { dest ->
+            viewModel.setPrimaryPayoutDestination(dest.id, dest.label)
+          },
+          onDeleteDestination = { dest ->
+            viewModel.deletePayoutDestination(dest.id, dest.label)
+          },
+          onInitiatePayout = {
+            initialTxType = TransactionType.PAYOUT
+            showTxDialog = true
+          },
+          onAddBeneficiary = { showBeneficiaryDialog = true },
+          onToggleBeneficiaryTrusted = viewModel::toggleBeneficiaryTrusted,
+          onDeleteBeneficiary = viewModel::deleteBeneficiary,
+          onPayBeneficiary = { ben ->
+            if (ben.destinationId != null) selectedDestinationId = ben.destinationId
+            initialTxType = TransactionType.PAYOUT
+            showTxDialog = true
+          },
+          onScheduleBeneficiary = { ben ->
+            scheduleInitialBeneficiary = ben
+            showScheduleDialog = true
+          },
+          onApproveQueuedPayout = { tx ->
+            runWithBiometricGuard(
+              title = "Approve Queued Payout",
+              subtitle = "Confirm identity to release ${tx.title}",
+            ) {
+              viewModel.settlePendingTransaction(tx.id, TransactionStatus.COMPLETED, tx.remotePayoutId)
+            }
+          },
+          onRejectQueuedPayout = { tx ->
+            viewModel.settlePendingTransaction(tx.id, TransactionStatus.CANCELLED, tx.remotePayoutId)
+          },
+          onApproveAllQueuedPayouts = { list ->
+            runWithBiometricGuard(
+              title = "Batch Approve ${list.size} Payouts",
+              subtitle = "Confirm identity to settle all queued payouts",
+            ) {
+              viewModel.batchApprovePayouts(list)
+            }
+          },
+          onInspectQueuedPayout = { tx -> inspectingTx = tx },
+          onCreateSchedule = {
+            scheduleInitialBeneficiary = null
+            showScheduleDialog = true
+          },
+          onToggleScheduleStatus = viewModel::toggleScheduledTransferStatus,
+          onRunScheduleNow = { sched ->
+            viewModel.runScheduledTransferNow(sched, blocks, destinations)
+          },
+          onDeleteSchedule = viewModel::deleteScheduledTransfer,
+          modifier = contentModifier,
+        )
+      }
 
       AppSection.LEDGER -> TransactionHistoryScreen(
         transactionsState = transactionsState,
@@ -376,290 +522,144 @@ private fun OistarsAuthenticatedShell(
         modifier = contentModifier,
       )
 
-      AppSection.PROFILE -> ProfileSettingsScreen(
-        firebaseUser = firebaseUser,
-        profile = profile,
-        isSpatialUiEnabled = isSpatialUiEnabled,
-        isContent3dEnabled = isContent3dEnabled,
-        isBackendConfigured = viewModel.isBackendConfigured,
-        isCertificatePinningActive = viewModel.isCertificatePinningActive,
-        aegisPosture = aegisPosture,
-        aegisEvents = aegisEvents,
-        transactions = transactions,
-        blocks = blocks,
-        onSyncRemoteBalance = viewModel::syncRemoteBalance,
-        onAvatarStatusMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
-        onAuthorizeStatementExport = { onAuthorized ->
-          runWithBiometricGuard(
-            title = "Authorize Statement Export",
-            subtitle = "Confirm biometric identity before exporting encrypted monthly PDF",
-            action = onAuthorized,
+      AppSection.PROFILE -> {
+        ProfileSettingsScreen(
+          firebaseUser = firebaseUser,
+          profile = profile,
+          isSpatialUiEnabled = isSpatialUiEnabled,
+          isContent3dEnabled = isContent3dEnabled,
+            isBackendConfigured = viewModel.isBackendConfigured,
+            isCertificatePinningActive = viewModel.isCertificatePinningActive,
+            aegisPosture = aegisPosture,
+            aegisEvents = aegisEvents,
+            transactions = transactions,
+            blocks = blocks,
+            onSyncRemoteBalance = viewModel::syncRemoteBalance,
+            onAvatarStatusMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+            onAuthorizeStatementExport = { onAuthorized ->
+              runWithBiometricGuard(
+                title = "Authorize Statement Export",
+                subtitle = "Confirm biometric identity before exporting encrypted monthly PDF",
+                action = onAuthorized,
+              )
+            },
+            onStatementExportResult = { success, message, monthLabel, txCount ->
+              AegisSecurityLayer.recordVerdict(
+                actionType = "PDF_STATEMENT_EXPORT",
+                verdict = AegisVerdict(
+                  decision = if (success) AegisDecision.ALLOW else AegisDecision.BLOCK,
+                  riskScore = if (success) 10 else 45,
+                  reasons = listOf(message),
+                ),
+                summary = "Statement $monthLabel ($txCount entries) -> AES-128 PDF",
+              )
+              scope.launch { snackbarHostState.showSnackbar(message) }
+            },
+            onSaveProfile = { displayName, email, entity, currency, mode, grid, bioGate, alerts, autoApprove, limitCents ->
+              runWithBiometricGuard(
+                title = "Confirm Account Update",
+                subtitle = "Verify identity before changing payout limits or security settings",
+              ) {
+                viewModel.saveUserProfile(
+                  displayName = displayName,
+                  email = email,
+                  businessEntity = entity,
+                  preferredCurrency = currency,
+                  spatialModeDefault = mode,
+                  spatialGridEnabled = grid,
+                  biometricGateEnabled = bioGate,
+                  payoutAlertsEnabled = alerts,
+                  autoApproveSmallPayouts = autoApprove,
+                  dailyPayoutLimitCents = limitCents,
+                )
+              }
+            },
+            onLockSensitiveAccess = {
+              lockSessionNow()
+              scope.launch { snackbarHostState.showSnackbar("Session locked.") }
+            },
+            autoLockTimeout = autoLockTimeout,
+            sessionCountdownLabel = sessionCountdownLabel,
+            onSelectAutoLockTimeout = { chosen ->
+              autoLockTimeout = chosen
+              SessionSecurityManager.setAutoLockTimeout(context, uid, chosen)
+              val now = System.currentTimeMillis()
+              lastActiveEpochMs = now
+              nowEpochMs = now
+              scope.launch { snackbarHostState.showSnackbar("Auto-lock set to ${chosen.label}") }
+            },
+            onSignOut = {
+              viewModel.clearLocalCacheOnSignOut()
+              signOut(credentialManager = credentialManager, scope = scope)
+            },
+            modifier = contentModifier,
           )
-        },
-        onStatementExportResult = { success, message, monthLabel, txCount ->
-          AegisSecurityLayer.recordVerdict(
-            actionType = "PDF_STATEMENT_EXPORT",
-            verdict = AegisVerdict(
-              decision = if (success) AegisDecision.ALLOW else AegisDecision.BLOCK,
-              riskScore = if (success) 10 else 45,
-              reasons = listOf(message),
-            ),
-            summary = "Statement $monthLabel ($txCount entries) -> AES-128 PDF",
-          )
-          scope.launch { snackbarHostState.showSnackbar(message) }
-        },
-        onSaveProfile = { displayName, email, entity, currency, mode, grid, bioGate, alerts, autoApprove, limitCents ->
-          runWithBiometricGuard(
-            title = "Confirm Account Update",
-            subtitle = "Verify identity before changing payout limits or security settings",
-          ) {
-            viewModel.saveUserProfile(
-              displayName = displayName,
-              email = email,
-              businessEntity = entity,
-              preferredCurrency = currency,
-              spatialModeDefault = mode,
-              spatialGridEnabled = grid,
-              biometricGateEnabled = bioGate,
-              payoutAlertsEnabled = alerts,
-              autoApproveSmallPayouts = autoApprove,
-              dailyPayoutLimitCents = limitCents,
-            )
-          }
-        },
-        onSignOut = {
-          viewModel.clearLocalCacheOnSignOut()
-          signOut(credentialManager = credentialManager, scope = scope)
-        },
-        modifier = contentModifier,
-      )
+      }
     }
   }
 
   if (isSpatialUiEnabled) {
-    // Native Android XR 3-Panel Spatial Cockpit: Payout Rails + 3D Treasury Vault + Live Ledger
-    Subspace {
-      SpatialRow {
-        SpatialPanel(
-          modifier = SubspaceModifier
-            .width(380.dp)
-            .height(740.dp)
-            .movable()
-            .resizable(),
-        ) {
-          Scaffold(
-            topBar = {
-              TopAppBar(title = { Text("Spatial Payout Rails") })
-            },
-          ) { innerPadding ->
-            PayoutDestinationsScreen(
-              destinationsState = destinationsState,
-              isBackendConfigured = viewModel.isBackendConfigured,
-              isStripeRedirectConfigured = viewModel.isStripeRedirectAvailable,
-              defaultStripeEmail = profile?.email ?: firebaseUser.email.orEmpty(),
-              onAddDestination = {
-                editingDestination = null
-                initialDestinationRail = PayoutRailType.ACH
-                showDestinationDialog = true
-              },
-              onLinkStripeDestination = {
-                editingDestination = null
-                initialDestinationRail = PayoutRailType.STRIPE
-                showDestinationDialog = true
-              },
-              onSyncStripeDestinations = viewModel::syncStripePayoutDestinations,
-              onOpenStripeAccount = { email ->
-                runWithBiometricGuard(
-                  title = "Authorize Stripe Redirect",
-                  subtitle = "Confirm identity before opening Stripe Connect account",
-                ) {
-                  viewModel.openStripeBackedAccount(email)
-                }
-              },
-              onEditDestination = { dest ->
-                editingDestination = dest
-                initialDestinationRail = dest.railEnum
-                showDestinationDialog = true
-              },
-              onSetPrimary = { dest ->
-                viewModel.setPrimaryPayoutDestination(dest.id, dest.label)
-              },
-              onDeleteDestination = { dest ->
-                viewModel.deletePayoutDestination(dest.id, dest.label)
-              },
-              onInitiatePayout = {
-                initialTxType = TransactionType.PAYOUT
-                showTxDialog = true
-              },
-              modifier = Modifier.padding(innerPadding),
-            )
-          }
-        }
-
-        SpatialPanel(
-          modifier = SubspaceModifier
-            .width(760.dp)
-            .height(740.dp)
-            .movable()
-            .resizable(),
-        ) {
-          Orbiter(
-            position = OrbiterPosition.BottomCenter(
-              verticalEdgeAlignment = OrbiterPosition.EdgeAlignment.Outside,
-              offset = DpVolumeOffset(y = 24.dp),
-            ),
-          ) {
-            Surface(
-              shape = CircleShape,
-              color = MaterialTheme.colorScheme.surfaceContainerHigh,
-              border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-            ) {
-              Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
-                AppSection.entries.forEach { section ->
-                  val (selectedIcon, unselectedIcon) = sectionIcons(section)
-                  NavigationBarItem(
-                    selected = selectedSection == section,
-                    onClick = { viewModel.selectSection(section) },
-                    icon = {
-                      Icon(
-                        imageVector = if (selectedSection == section) selectedIcon else unselectedIcon,
-                        contentDescription = section.label,
-                      )
-                    },
-                    label = { Text(section.label) },
-                  )
-                }
-                if (xrSession != null) {
-                  FilledTonalIconButton(onClick = { xrSession.scene.requestHomeSpace() }) {
-                    Icon(
-                      imageVector = Icons.Rounded.ViewInAr,
-                      contentDescription = "Switch to Home Space",
-                    )
-                  }
-                }
-              }
-            }
-          }
-          Scaffold(
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            topBar = {
-              TopAppBar(
-                title = {
-                  Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                  ) {
-                    Icon(Icons.Rounded.ViewInAr, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text(stringResource(R.string.app_name))
-                  }
-                },
-                actions = {
-                  if (xrSession != null) {
-                    IconButton(onClick = { xrSession.scene.requestHomeSpace() }) {
-                      Icon(
-                        imageVector = Icons.Rounded.ViewInAr,
-                        contentDescription = "Switch to Home Space",
-                      )
-                    }
-                  }
-                },
-              )
-            },
-          ) { innerPadding ->
-            activeScreenContent(Modifier.padding(innerPadding))
-          }
-        }
-
-        SpatialColumn {
-          var xrTrendWindow by remember { mutableStateOf(TrendTimeWindow.DAYS_7) }
-
-          SpatialPanel(
-            modifier = SubspaceModifier
-              .width(460.dp)
-              .height(440.dp)
-              .movable()
-              .resizable(),
-          ) {
-            Orbiter(
-              position = OrbiterPosition.TopCenter(
-                verticalEdgeAlignment = OrbiterPosition.EdgeAlignment.Outside,
-                offset = DpVolumeOffset(y = 16.dp),
-              ),
-            ) {
-              Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-              ) {
-                Row(
-                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                  horizontalArrangement = Arrangement.spacedBy(6.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  TrendTimeWindow.entries.forEach { win ->
-                    androidx.compose.material3.FilterChip(
-                      selected = xrTrendWindow == win,
-                      onClick = { xrTrendWindow = win },
-                      label = { Text(win.label, style = MaterialTheme.typography.labelSmall) },
-                    )
-                  }
-                }
-              }
-            }
-            Scaffold(
-              topBar = {
-                TopAppBar(title = { Text("3D Income & Expense Trends") })
-              },
-            ) { innerPadding ->
-              Box(modifier = Modifier.padding(innerPadding).padding(horizontal = 12.dp, vertical = 6.dp)) {
-                SpatialIncomeExpenseTrendChart3D(
-                  transactions = transactions,
-                  defaultCurrency = defaultCurrency,
-                  isSpatialSessionActive = isSpatialUiEnabled,
-                  externalWindow = xrTrendWindow,
-                  onSelectWindow = { xrTrendWindow = it },
-                  onInspectTransaction = { tx -> inspectingTx = tx },
-                )
-              }
-            }
-          }
-
-          SpatialPanel(
-            modifier = SubspaceModifier
-              .width(460.dp)
-              .height(340.dp)
-              .movable()
-              .resizable(),
-          ) {
-            Scaffold(
-              topBar = {
-                TopAppBar(title = { Text("3D Telemetry & Ledger") })
-              },
-            ) { innerPadding ->
-              TransactionHistoryScreen(
-                transactionsState = transactionsState,
-                destinations = destinations,
-                defaultCurrency = defaultCurrency,
-                isSpatialSessionActive = isSpatialUiEnabled,
-                onNewTransaction = {
-                  initialTxType = TransactionType.PAYOUT
-                  showTxDialog = true
-                },
-                onSelectTransaction = { tx -> inspectingTx = tx },
-                modifier = Modifier.padding(innerPadding),
-              )
-            }
-          }
-        }
-      }
-    }
+    // Native Android XR Curved Multi-Panel Floating Dashboard:
+    // Account Balances + Financial Graphs 3D + Recent Transactions + Protected Payout Destinations
+    SpatialXrDashboardSubspace(
+      userId = uid,
+      userDisplayName = memberDisplayName,
+      profile = profile,
+      blocks = blocks,
+      destinations = destinations,
+      transactions = transactions,
+      ibanDetailsByDestId = ibanDetailsMap,
+      selectedBlockId = selectedBlockId,
+      selectedDestinationId = selectedDestinationId,
+      selectedSection = selectedSection,
+      isSensitiveAccessUnlocked = isSessionUnlocked,
+      xrSession = xrSession,
+      snackbarHostState = snackbarHostState,
+      sectionIconsProvider = ::sectionIcons,
+      onSelectSection = viewModel::selectSection,
+      onSelectBlock = viewModel::selectBlock,
+      onSelectDestination = { destId -> selectedDestinationId = destId },
+      onCreateBlock = {
+        editingBlock = null
+        showBlockDialog = true
+      },
+      onOpenEditBlock = { block ->
+        editingBlock = block
+        showBlockDialog = true
+      },
+      onQuickTransaction = { txType ->
+        initialTxType = txType
+        showTxDialog = true
+      },
+      onInspectTransaction = { tx -> inspectingTx = tx },
+      onSensitiveVerified = {
+        val now = System.currentTimeMillis()
+        lastActiveEpochMs = now
+        nowEpochMs = now
+        isVaultUnlocked = true
+      },
+      onLockSensitiveAccess = {
+        lockSessionNow()
+        scope.launch { snackbarHostState.showSnackbar("Session locked.") }
+      },
+      activeCenterContent = activeScreenContent,
+    )
   } else {
     // Responsive 2D Adaptive Layout (Compact Phone -> NavigationBar; Medium/Expanded Tablet -> NavigationRail)
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(
+      modifier = Modifier
+        .fillMaxSize()
+        .pointerInput(isVaultUnlocked) {
+          awaitPointerEventScope {
+            while (true) {
+              awaitPointerEvent(PointerEventPass.Initial)
+              if (isVaultUnlocked) {
+                lastActiveEpochMs = System.currentTimeMillis()
+              }
+            }
+          }
+        },
+    ) {
       val useNavRail = maxWidth >= 600.dp
 
       Scaffold(
@@ -702,6 +702,35 @@ private fun OistarsAuthenticatedShell(
               }
             },
             actions = {
+              if (isSessionUnlocked && biometricGateRequired) {
+                sessionCountdownLabel?.let { label ->
+                  Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                  ) {
+                    Text(
+                      text = label,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).testTag("topbar_autolock_badge"),
+                    )
+                  }
+                }
+                IconButton(
+                  onClick = {
+                    lockSessionNow()
+                    scope.launch { snackbarHostState.showSnackbar("Session locked.") }
+                  },
+                  modifier = Modifier.size(48.dp).testTag("lock_sensitive_topbar_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = "Lock session now",
+                    tint = MaterialTheme.colorScheme.secondary,
+                  )
+                }
+              }
               if (xrSession != null) {
                 IconButton(
                   onClick = { xrSession.scene.requestFullSpace() },
@@ -827,8 +856,9 @@ private fun OistarsAuthenticatedShell(
       defaultCurrency = defaultCurrency,
       initialRail = initialDestinationRail,
       isBackendConfigured = viewModel.isBackendConfigured,
+      existingIban = editingDestination?.let { ibanDetailsMap[it.id] },
       onDismiss = { showDestinationDialog = false },
-      onConfirmCreate = { label, inst, rail, last4, hint, curr, primary, stripeExtId, stripeToken ->
+      onConfirmCreateWithIban = { label, inst, rail, last4, hint, curr, primary, stripeExtId, stripeToken, iban, bic, holder ->
         viewModel.createPayoutDestination(
           label = label,
           institutionName = inst,
@@ -839,9 +869,12 @@ private fun OistarsAuthenticatedShell(
           primaryDefault = primary,
           stripeExternalAccountId = stripeExtId,
           stripeBankToken = stripeToken,
+          iban = iban,
+          bic = bic,
+          accountHolderName = holder,
         )
       },
-      onConfirmUpdate = { id, label, inst, rail, last4, hint, curr, stripeExtId ->
+      onConfirmUpdateWithIban = { id, label, inst, rail, last4, hint, curr, stripeExtId, iban, bic, holder ->
         viewModel.updatePayoutDestination(
           destinationId = id,
           label = label,
@@ -853,6 +886,9 @@ private fun OistarsAuthenticatedShell(
           verificationStatus = editingDestination?.verificationEnum
             ?: com.example.data.model.VerificationStatus.VERIFIED,
           stripeExternalAccountId = stripeExtId,
+          iban = iban,
+          bic = bic,
+          accountHolderName = holder,
         )
       },
     )
@@ -944,6 +980,59 @@ private fun OistarsAuthenticatedShell(
         { viewModel.reconcilePendingTransaction(tx) }
       } else {
         null
+      },
+    )
+  }
+
+  if (showScheduleDialog) {
+    ScheduleTransferDialog(
+      blocks = blocks,
+      destinations = destinations,
+      beneficiaries = beneficiaries,
+      defaultCurrency = defaultCurrency,
+      initialBeneficiary = scheduleInitialBeneficiary,
+      onDismiss = { showScheduleDialog = false },
+      onConfirm = { title, txType, cents, curr, freq, src, dstBlk, dest, benName, cat, note, firstRunMs, reqApproval ->
+        viewModel.createScheduledTransfer(
+          title = title,
+          txType = txType,
+          amountCents = cents,
+          currency = curr,
+          frequency = freq,
+          sourceBlock = src,
+          targetBlock = dstBlk,
+          destination = dest,
+          beneficiaryName = benName,
+          category = cat,
+          note = note,
+          firstRunEpochMs = firstRunMs,
+          requiresApproval = reqApproval,
+        )
+      },
+    )
+  }
+
+  if (showBeneficiaryDialog) {
+    BeneficiaryEditorDialog(
+      defaultCurrency = defaultCurrency,
+      destinations = destinations,
+      onDismiss = { showBeneficiaryDialog = false },
+      onConfirm = { name, rel, bank, rail, last4, hint, curr, destId, defAmt, trusted, notes, iban, bic ->
+        viewModel.createBeneficiary(
+          name = name,
+          relationship = rel,
+          bankName = bank,
+          railType = rail,
+          accountLast4 = last4,
+          routingHint = hint,
+          currency = curr,
+          destinationId = destId,
+          defaultAmountCents = defAmt,
+          trusted = trusted,
+          notes = notes,
+          iban = iban,
+          bic = bic,
+        )
       },
     )
   }

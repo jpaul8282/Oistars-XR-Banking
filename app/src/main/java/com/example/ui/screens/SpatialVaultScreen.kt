@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -77,8 +79,7 @@ import com.example.data.model.formatCents
 import com.example.security.AegisPosture
 import com.example.security.AegisPostureLevel
 import com.example.ui.state.UiState
-import com.example.ui.xr.SpatialBankingCanvas
-import com.example.ui.xr.SpatialIncomeExpenseTrendChart3D
+import com.example.ui.xr.SpatialCockpit3DView
 
 @Composable
 fun SpatialVaultScreen(
@@ -97,6 +98,7 @@ fun SpatialVaultScreen(
   onDeleteBlock: (BankingBlock) -> Unit,
   onQuickTransaction: (TransactionType) -> Unit,
   onOpenPayoutRails: () -> Unit = {},
+  onOpenScheduleDialog: () -> Unit = {},
   onInitializeStarterVault: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -147,7 +149,6 @@ fun SpatialVaultScreen(
         }
         .sumOf { it.amountCents }
       val pendingCount = transactions.count { it.statusEnum == TransactionStatus.PENDING }
-      var showTrendViewport by rememberSaveable { mutableStateOf(false) }
 
       LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -318,48 +319,27 @@ fun SpatialVaultScreen(
           }
         }
 
-        // Spatial 3D Viewport Switcher: 3D Vault Cockpit vs 3D Income & Expense Trends
+        // Unified 3D Spatial Cockpit with interactive layer toggles & guided camera presets
         item {
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              FilterChip(
-                selected = !showTrendViewport,
-                onClick = { showTrendViewport = false },
-                label = { Text("3D Vault Cockpit") },
-                modifier = Modifier.testTag("spatial_viewport_mode_vault"),
-              )
-              FilterChip(
-                selected = showTrendViewport,
-                onClick = { showTrendViewport = true },
-                label = { Text("Income & Expense 3D") },
-                modifier = Modifier.testTag("spatial_viewport_mode_trends"),
-              )
-            }
-
-            if (showTrendViewport) {
-              SpatialIncomeExpenseTrendChart3D(
-                transactions = transactions,
-                defaultCurrency = currency,
-                isSpatialSessionActive = isSpatialSessionActive,
-              )
-            } else {
-              SpatialBankingCanvas(
-                blocks = blocks,
-                destinations = destinations,
-                transactions = transactions,
-                selectedBlockId = selectedBlockId,
-                selectedDestinationId = selectedDestinationId,
-                spatialGridEnabled = spatialGridEnabled,
-                isSpatialSessionActive = isSpatialSessionActive,
-                onSelectBlock = onSelectBlock,
-                onSelectDestination = onSelectDestination,
-              )
-            }
-          }
+          SpatialCockpit3DView(
+            blocks = blocks,
+            destinations = destinations,
+            transactions = transactions,
+            defaultCurrency = currency,
+            selectedBlockId = selectedBlockId,
+            selectedDestinationId = selectedDestinationId,
+            spatialGridEnabled = spatialGridEnabled,
+            isSpatialSessionActive = isSpatialSessionActive,
+            onSelectBlock = onSelectBlock,
+            onSelectDestination = onSelectDestination,
+            onConfigureBlock = onOpenEditBlock,
+            onCreateBlock = onOpenCreateBlock,
+            onOpenPayoutForDestination = {
+              onSelectDestination(it.id)
+              onQuickTransaction(TransactionType.PAYOUT)
+            },
+            onOpenScheduleDialog = onOpenScheduleDialog,
+          )
         }
 
         // Selected 3D Block Inspector Banner
