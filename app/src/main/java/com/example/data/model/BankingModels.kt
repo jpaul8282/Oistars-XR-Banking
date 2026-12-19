@@ -14,7 +14,9 @@ import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 import java.text.NumberFormat
+import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.random.Random
 
 enum class CurrencyCode(val symbol: String, val displayLabel: String) {
@@ -158,6 +160,8 @@ data class BankingBlock(
   val spatialOrder: Long = 0L,
   val spatialDepthDp: Long = 40L,
   val status: String = BlockStatus.ACTIVE.name,
+  val monthlySpendingCapCents: Long? = null,
+  val alertThresholdPercent: Long = 80L,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
@@ -165,6 +169,90 @@ data class BankingBlock(
   val statusEnum: BlockStatus get() = BlockStatus.fromRaw(status)
   val currencyEnum: CurrencyCode get() = CurrencyCode.fromRaw(currency)
   val accentEnum: AccentColorKey get() = AccentColorKey.fromRaw(accentColorKey)
+}
+
+enum class SpendingCapStatus(val label: String) {
+  NO_CAP("No Cap"),
+  HEALTHY("On Track"),
+  WARNING("Near Cap"),
+  EXCEEDED("Cap Exceeded"),
+}
+
+data class BlockSpendingHealth(
+  val blockId: String,
+  val blockName: String,
+  val currency: CurrencyCode,
+  val spentThisMonthCents: Long,
+  val capCents: Long?,
+  val thresholdPercent: Int,
+  val utilizationFraction: Float,
+  val utilizationPercent: Int,
+  val status: SpendingCapStatus,
+)
+
+fun computeBlockSpendingHealth(
+  block: BankingBlock,
+  transactions: List<BankTransaction>,
+  nowMs: Long = System.currentTimeMillis(),
+): BlockSpendingHealth {
+  val cap = block.monthlySpendingCapCents?.takeIf { it > 0L }
+  val threshold = block.alertThresholdPercent.toInt().coerceIn(50, 100)
+  val monthBounds = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+    timeInMillis = nowMs
+    set(Calendar.DAY_OF_MONTH, 1)
+    set(Calendar.HOUR_OF_DAY, 0)
+    set(Calendar.MINUTE, 0)
+    set(Calendar.SECOND, 0)
+    set(Calendar.MILLISECOND, 0)
+  }
+  val monthStartMs = monthBounds.timeInMillis
+  monthBounds.add(Calendar.MONTH, 1)
+  val monthEndMs = monthBounds.timeInMillis
+
+  val spentThisMonthCents = transactions
+    .filter { tx ->
+      val isSpend = tx.txTypeEnum == TransactionType.PAYOUT ||
+        tx.txTypeEnum == TransactionType.BILLING_SETTLEMENT
+      val isActive = tx.statusEnum != TransactionStatus.CANCELLED
+      val matchesBlock = tx.sourceBlockId == block.id ||
+        (tx.sourceBlockId.isNullOrBlank() && tx.sourceBlockName == block.blockName)
+      val txMs = tx.createdAt?.toDate()?.time
+      val inCurrentMonth = txMs == null || (txMs in monthStartMs until monthEndMs)
+      isSpend && isActive && matchesBlock && inCurrentMonth
+    }
+    .sumOf { it.amountCents }
+
+  if (cap == null) {
+    return BlockSpendingHealth(
+      blockId = block.id,
+      blockName = block.blockName,
+      currency = block.currencyEnum,
+      spentThisMonthCents = spentThisMonthCents,
+      capCents = null,
+      thresholdPercent = threshold,
+      utilizationFraction = 0f,
+      utilizationPercent = 0,
+      status = SpendingCapStatus.NO_CAP,
+    )
+  }
+
+  val rawPercent = (spentThisMonthCents.toDouble() / cap.toDouble()) * 100.0
+  val status = when {
+    spentThisMonthCents >= cap -> SpendingCapStatus.EXCEEDED
+    rawPercent >= threshold -> SpendingCapStatus.WARNING
+    else -> SpendingCapStatus.HEALTHY
+  }
+  return BlockSpendingHealth(
+    blockId = block.id,
+    blockName = block.blockName,
+    currency = block.currencyEnum,
+    spentThisMonthCents = spentThisMonthCents,
+    capCents = cap,
+    thresholdPercent = threshold,
+    utilizationFraction = (spentThisMonthCents.toFloat() / cap.toFloat()).coerceIn(0f, 1f),
+    utilizationPercent = rawPercent.toInt().coerceAtLeast(0),
+    status = status,
+  )
 }
 
 @Keep

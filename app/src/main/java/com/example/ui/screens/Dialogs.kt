@@ -80,6 +80,29 @@ fun BlockEditorDialog(
     depthDp: Long,
     status: BlockStatus,
   ) -> Unit,
+  onConfirmCreateWithCap: ((
+    name: String,
+    type: BlockType,
+    balanceCents: Long,
+    limitCents: Long,
+    currency: CurrencyCode,
+    accent: AccentColorKey,
+    depthDp: Long,
+    monthlyCapCents: Long?,
+    alertThresholdPercent: Long,
+  ) -> Unit)? = null,
+  onConfirmEditWithCap: ((
+    blockId: String,
+    name: String,
+    type: BlockType,
+    limitCents: Long,
+    currency: CurrencyCode,
+    accent: AccentColorKey,
+    depthDp: Long,
+    status: BlockStatus,
+    monthlyCapCents: Long?,
+    alertThresholdPercent: Long,
+  ) -> Unit)? = null,
 ) {
   var name by remember(existingBlock) { mutableStateOf(existingBlock?.blockName ?: "") }
   var selectedType by remember(existingBlock) {
@@ -94,6 +117,14 @@ fun BlockEditorDialog(
     mutableStateOf(
       if (existingBlock != null) (existingBlock.allocatedLimitCents / 100.0).toString() else "25000.00",
     )
+  }
+  var monthlyCapInput by remember(existingBlock) {
+    mutableStateOf(
+      existingBlock?.monthlySpendingCapCents?.takeIf { it > 0L }?.let { (it / 100.0).toString() }.orEmpty(),
+    )
+  }
+  var alertThreshold by remember(existingBlock) {
+    mutableStateOf(existingBlock?.alertThresholdPercent?.coerceIn(50L, 100L) ?: 80L)
   }
   var currency by remember(existingBlock) {
     mutableStateOf(existingBlock?.currencyEnum ?: defaultCurrency)
@@ -166,6 +197,28 @@ fun BlockEditorDialog(
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("block_limit_input"),
         )
+
+        OutlinedTextField(
+          value = monthlyCapInput,
+          onValueChange = { monthlyCapInput = it; validationError = null },
+          label = { Text("Monthly Spending Cap (${currency.symbol}, optional)") },
+          placeholder = { Text("Leave blank for no cap") },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("block_monthly_cap_input"),
+        )
+
+        Text("Alert Threshold", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          listOf(70L, 80L, 90L).forEach { pct ->
+            FilterChip(
+              selected = alertThreshold == pct,
+              onClick = { alertThreshold = pct },
+              label = { Text("$pct%") },
+              modifier = Modifier.testTag("block_alert_threshold_$pct"),
+            )
+          }
+        }
 
         Text("Currency", style = MaterialTheme.typography.labelLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -251,27 +304,67 @@ fun BlockEditorDialog(
           }
           val balCents = ((balDollars ?: 0.0) * 100.0).roundToLong().coerceAtLeast(0L)
           val limCents = (limDollars * 100.0).roundToLong().coerceAtLeast(balCents)
-          if (existingBlock == null) {
-            onConfirmCreate(
-              cleanName,
-              selectedType,
-              balCents,
-              limCents,
-              currency,
-              accent,
-              depthSlider.roundToLong(),
-            )
+          val capTrimmed = monthlyCapInput.trim()
+          val capCents = if (capTrimmed.isEmpty()) {
+            null
           } else {
-            onConfirmEdit(
-              existingBlock.id,
-              cleanName,
-              selectedType,
-              limCents,
-              currency,
-              accent,
-              depthSlider.roundToLong(),
-              status,
-            )
+            val parsedCap = capTrimmed.toDoubleOrNull()
+            if (parsedCap == null || parsedCap <= 0.0) {
+              validationError = "Monthly spending cap must be positive or left blank."
+              return@Button
+            }
+            (parsedCap * 100.0).roundToLong().coerceAtLeast(1L)
+          }
+          if (existingBlock == null) {
+            if (onConfirmCreateWithCap != null) {
+              onConfirmCreateWithCap(
+                cleanName,
+                selectedType,
+                balCents,
+                limCents,
+                currency,
+                accent,
+                depthSlider.roundToLong(),
+                capCents,
+                alertThreshold,
+              )
+            } else {
+              onConfirmCreate(
+                cleanName,
+                selectedType,
+                balCents,
+                limCents,
+                currency,
+                accent,
+                depthSlider.roundToLong(),
+              )
+            }
+          } else {
+            if (onConfirmEditWithCap != null) {
+              onConfirmEditWithCap(
+                existingBlock.id,
+                cleanName,
+                selectedType,
+                limCents,
+                currency,
+                accent,
+                depthSlider.roundToLong(),
+                status,
+                capCents,
+                alertThreshold,
+              )
+            } else {
+              onConfirmEdit(
+                existingBlock.id,
+                cleanName,
+                selectedType,
+                limCents,
+                currency,
+                accent,
+                depthSlider.roundToLong(),
+                status,
+              )
+            }
           }
           onDismiss()
         },

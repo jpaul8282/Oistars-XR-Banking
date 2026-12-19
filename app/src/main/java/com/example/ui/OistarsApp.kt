@@ -180,6 +180,8 @@ private fun OistarsAuthenticatedShell(
   val transactionsState by viewModel.transactionsState.collectAsStateWithLifecycle()
   val scheduledTransfersState by viewModel.scheduledTransfersState.collectAsStateWithLifecycle()
   val beneficiariesState by viewModel.beneficiariesState.collectAsStateWithLifecycle()
+  val ingReportingState by viewModel.ingReportingState.collectAsStateWithLifecycle()
+  val fxRatesState by viewModel.fxRatesState.collectAsStateWithLifecycle()
   val ibanDetailsMap by viewModel.ibanDetailsMap.collectAsStateWithLifecycle()
 
   val profile = (profileState as? UiState.Success)?.data
@@ -192,6 +194,19 @@ private fun OistarsAuthenticatedShell(
     transactions.filter { it.statusEnum == TransactionStatus.PENDING && it.txTypeEnum == TransactionType.PAYOUT }
   }
   val defaultCurrency = profile?.currencyEnum ?: CurrencyCode.USD
+  val activeCurrencyCodes = remember(blocks, ingReportingState.accounts) {
+    (blocks.map { it.currency } + ingReportingState.accounts.map { it.currency })
+      .map { it.trim().uppercase() }
+      .filter { it.length == 3 }
+      .distinct()
+      .sorted()
+  }
+  LaunchedEffect(defaultCurrency, activeCurrencyCodes) {
+    viewModel.refreshFxRates(
+      baseCurrency = defaultCurrency,
+      extraCurrencies = activeCurrencyCodes,
+    )
+  }
 
   // Single Session Unlock with configurable Auto-Lock Timer
   val biometricGateRequired = profile?.biometricGateEnabled != false
@@ -323,6 +338,23 @@ private fun OistarsAuthenticatedShell(
       }
     }
   }
+  val pendingIngAuthUrl = ingReportingState.pendingOAuthAuthorize?.authorizationUrl
+  LaunchedEffect(pendingIngAuthUrl) {
+    val safeUrl = pendingIngAuthUrl?.takeIf { it.startsWith("https://") } ?: return@LaunchedEffect
+    try {
+      val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE)
+        if (context !is Activity) {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      }
+      context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+      snackbarHostState.showSnackbar("Open the ING consent link in a browser, then paste the callback code.")
+    } catch (e: Exception) {
+      snackbarHostState.showSnackbar(e.localizedMessage ?: "Unable to launch ING authorization link.")
+    }
+  }
 
   fun runWithBiometricGuard(
     title: String,
@@ -405,6 +437,20 @@ private fun OistarsAuthenticatedShell(
           showScheduleDialog = true
         },
         onInitializeStarterVault = viewModel::initializeStarterVault,
+        ingAccounts = ingReportingState.accounts,
+        ingBalances = ingReportingState.balances,
+        selectedIngAccountId = ingReportingState.selectedAccountId,
+        onOpenApprovals = { viewModel.selectSection(AppSection.PAYOUT_RAILS) },
+        onOpenIngReporting = { viewModel.selectSection(AppSection.PAYOUT_RAILS) },
+        fxRatesSnapshot = fxRatesState.snapshot,
+        isLoadingFxRates = fxRatesState.isLoading,
+        fxErrorMessage = fxRatesState.errorMessage,
+        onRefreshFxRates = {
+          viewModel.refreshFxRates(
+            baseCurrency = defaultCurrency,
+            extraCurrencies = activeCurrencyCodes,
+          )
+        },
         modifier = contentModifier,
       )
 
@@ -505,6 +551,22 @@ private fun OistarsAuthenticatedShell(
             viewModel.runScheduledTransferNow(sched, blocks, destinations)
           },
           onDeleteSchedule = viewModel::deleteScheduledTransfer,
+          ingReportingState = ingReportingState,
+          onSyncIngAccounts = viewModel::syncIngSpecAndAccounts,
+          onSelectIngAccount = viewModel::selectIngAccount,
+          onLoadIngBalancesAndTx = { accountId ->
+            viewModel.loadIngBalancesAndTransactions(accountId, transactions)
+          },
+          onLoadIngCardTransactions = { accountId -> viewModel.loadIngCardTransactions(accountId) },
+          onLoadIngStatement = { fmt, date, accountId -> viewModel.loadIngStatement(fmt, date, accountId) },
+          onImportIngTransactions = { viewModel.importIngTransactions(defaultCurrency) },
+          onConnectIngOAuth = { viewModel.startIngOAuthConnect() },
+          onCompleteIngOAuthExchange = { code, state -> viewModel.completeIngOAuthExchange(code, state) },
+          onRefreshIngOAuth = viewModel::refreshIngOAuthToken,
+          onDisconnectIngOAuth = viewModel::disconnectIngOAuth,
+          onReconcileIngAccount = { accountId ->
+            viewModel.reconcileIngAccount(ledgerTransactions = transactions, accountId = accountId)
+          },
           modifier = contentModifier,
         )
       }
@@ -642,6 +704,18 @@ private fun OistarsAuthenticatedShell(
         lockSessionNow()
         scope.launch { snackbarHostState.showSnackbar("Session locked.") }
       },
+      fxRatesSnapshot = fxRatesState.snapshot,
+      isLoadingFxRates = fxRatesState.isLoading,
+      fxErrorMessage = fxRatesState.errorMessage,
+      onRefreshFxRates = {
+        viewModel.refreshFxRates(
+          baseCurrency = defaultCurrency,
+          extraCurrencies = activeCurrencyCodes,
+        )
+      },
+      ingAccounts = ingReportingState.accounts,
+      ingBalances = ingReportingState.balances,
+      selectedIngAccountId = ingReportingState.selectedAccountId,
       activeCenterContent = activeScreenContent,
     )
   } else {
@@ -845,6 +919,35 @@ private fun OistarsAuthenticatedShell(
           spatialOrder = editingBlock?.spatialOrder ?: 0L,
           spatialDepthDp = depth,
           status = status,
+        )
+      },
+      onConfirmCreateWithCap = { name, type, bal, lim, curr, accent, depth, capCents, thresholdPct ->
+        viewModel.createBankingBlock(
+          blockName = name,
+          blockType = type,
+          initialBalanceCents = bal,
+          allocatedLimitCents = lim,
+          currency = curr,
+          accentColorKey = accent,
+          spatialOrder = blocks.size.toLong(),
+          spatialDepthDp = depth,
+          monthlySpendingCapCents = capCents,
+          alertThresholdPercent = thresholdPct,
+        )
+      },
+      onConfirmEditWithCap = { id, name, type, lim, curr, accent, depth, status, capCents, thresholdPct ->
+        viewModel.updateBankingBlock(
+          blockId = id,
+          blockName = name,
+          blockType = type,
+          allocatedLimitCents = lim,
+          currency = curr,
+          accentColorKey = accent,
+          spatialOrder = editingBlock?.spatialOrder ?: 0L,
+          spatialDepthDp = depth,
+          status = status,
+          monthlySpendingCapCents = capCents,
+          alertThresholdPercent = thresholdPct,
         )
       },
     )

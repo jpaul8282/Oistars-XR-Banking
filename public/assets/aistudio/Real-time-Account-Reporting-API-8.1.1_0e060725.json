@@ -1,0 +1,3105 @@
+{
+  "openapi" : "3.0.3",
+  "info" : {
+    "title" : "Real-time Account Reporting API",
+    "description" : "Real-Time Account Information Services consuming applications that offer great added value to your customers and users. Our Open Account Information Service enables access to all European ING online accessible Wholesale payment accounts.",
+    "contact" : {
+      "name" : "ING Developer Portal",
+      "url" : "https://developer.ing.com",
+      "email" : "apis@ing.com"
+    },
+    "license" : {
+      "name" : "Copyright (c) ING Bank NV. All Rights Reserved.",
+      "url" : "https://developer.ing.com"
+    },
+    "version" : "8.1.1"
+  },
+  "servers" : [ {
+    "url" : "https://api.ing.com",
+    "description" : "Production server"
+  } ],
+  "security" : [ {
+    "ING-Access-Code-Security" : [ "payment-accounts:balances:view", "payment-accounts:transactions:view" ]
+  } ],
+  "tags" : [ {
+    "name" : "Open Banking",
+    "description" : "Open Banking initiatives from ING, to support our customers through innovation and excellence."
+  }, {
+    "name" : "OpenAIS",
+    "description" : "Open Account Information Service"
+  }, {
+    "name" : "Account Details",
+    "description" : "Provides a list of accounts for which the initiating party can request balance and transaction information."
+  }, {
+    "name" : "Account Balance",
+    "description" : "Provides balance information for a given account."
+  }, {
+    "name" : "Account Transactions",
+    "description" : "Provides transaction information for a given account."
+  }, {
+    "name" : "Statement-messages",
+    "description" : "Provides statement message information for a given account."
+  }, {
+    "name" : "Card Account Transactions",
+    "description" : "Provides transaction information for a given card account."
+  } ],
+  "paths" : {
+    "/v1/openbanking/accounts" : {
+      "get" : {
+        "tags" : [ "Account Details" ],
+        "summary" : "Account Details endpoint",
+        "description" : "Provides all granted accounts and will provide account details for the list of accounts. If there are no granted accounts at all, then it will return a 404.",
+        "operationId" : "listAccountsV1",
+        "parameters" : [ {
+          "$ref" : "#/components/parameters/RequestIdInHeader"
+        }, {
+          "$ref" : "#/components/parameters/AuthorizationBearerInHeader"
+        }, {
+          "$ref" : "#/components/parameters/SignatureInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DigestInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DateInHeader"
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "headers" : {
+              "X-Request-ID" : {
+                "description" : "ID of the individual request determined by the initiating party",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AccountsResponse"
+                },
+                "example" : {
+                  "accounts" : [ {
+                    "resourceId" : "7de0041d-4f25-4b6c-a885-0bbeb1eab220",
+                    "iban" : "NL69INGB0123456789",
+                    "name" : "A. Van Dijk",
+                    "product" : "Current Account",
+                    "currency" : "EUR",
+                    "_links" : {
+                      "balances" : {
+                        "href" : "/v1/openbanking/accounts/7de0041d-4f25-4b6c-a885-0bbeb1eab220/balances"
+                      },
+                      "transactions" : {
+                        "hrefs" : [ "/v1/openbanking/accounts/7de0041d-4f25-4b6c-a885-0bbeb1eab220/transactions", "/v2/openbanking/accounts/7de0041d-4f25-4b6c-a885-0bbeb1eab220/transactions" ]
+                      }
+                    }
+                  } ]
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/400BadRequest"
+          },
+          "401" : {
+            "$ref" : "#/components/responses/401Unauthorised"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/404NotFound"
+          },
+          "429" : {
+            "$ref" : "#/components/responses/429ThrottlingError"
+          },
+          "500" : {
+            "$ref" : "#/components/responses/500TechnicalError"
+          }
+        },
+        "deprecated" : true,
+        "security" : [ {
+          "ING-Access-Code-Security" : [ "payment-accounts:balances:view", "payment-accounts:transactions:view" ]
+        } ]
+      }
+    },
+    "/v1/openbanking/accounts/{account-id}/balances" : {
+      "get" : {
+        "tags" : [ "Account Balance" ],
+        "summary" : "Account Balance endpoint",
+        "description" : "Provides balance information for a given account.",
+        "operationId" : "getAccountBalanceV1",
+        "parameters" : [ {
+          "$ref" : "#/components/parameters/AccountIDInPath"
+        }, {
+          "$ref" : "#/components/parameters/RequestIdInHeader"
+        }, {
+          "$ref" : "#/components/parameters/AuthorizationBearerInHeader"
+        }, {
+          "$ref" : "#/components/parameters/SignatureInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DigestInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DateInHeader"
+        }, {
+          "name" : "balanceTypes",
+          "in" : "query",
+          "description" : "A comma separated list of ISO20022 balance type(s)",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "example" : "closingBooked,interimAvailable"
+          }
+        }, {
+          "name" : "currency",
+          "in" : "query",
+          "description" : "3 Letter ISO Currency Code (ISO 4217) for which transactions are requested. Required in case transactions are requested for a multi-currency account.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "pattern" : "[A-Z]{3,3}"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "headers" : {
+              "X-Request-ID" : {
+                "description" : "ID of the individual request determined by the initiating party",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BalancesResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/400BadRequest"
+          },
+          "401" : {
+            "$ref" : "#/components/responses/401Unauthorised"
+          },
+          "403" : {
+            "$ref" : "#/components/responses/403Forbidden"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/404NotFound"
+          },
+          "429" : {
+            "$ref" : "#/components/responses/429ThrottlingError"
+          },
+          "500" : {
+            "$ref" : "#/components/responses/500TechnicalError"
+          },
+          "503" : {
+            "$ref" : "#/components/responses/503ServiceUnavailable"
+          }
+        },
+        "deprecated" : true,
+        "security" : [ {
+          "ING-Access-Code-Security" : [ "payment-accounts:balances:view", "payment-accounts:transactions:view" ]
+        } ]
+      }
+    },
+    "/v1/openbanking/accounts/{account-id}/transactions" : {
+      "get" : {
+        "tags" : [ "Account Transactions" ],
+        "summary" : "Account Transactions endpoint",
+        "description" : "Provides transaction information for a given account.",
+        "operationId" : "getAccountTransactionsV1",
+        "parameters" : [ {
+          "$ref" : "#/components/parameters/AccountIDInPath"
+        }, {
+          "$ref" : "#/components/parameters/RequestIdInHeader"
+        }, {
+          "$ref" : "#/components/parameters/AuthorizationBearerInHeader"
+        }, {
+          "$ref" : "#/components/parameters/SignatureInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DigestInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DateInHeader"
+        }, {
+          "name" : "dateFrom",
+          "in" : "query",
+          "description" : "Transactions will be returned that have been executed since this date and (optionally) time. The date-time must be provided in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and always in UTC timezone. This must be made explicit by providing value Z (for Zulu) as time zone designator. If not provided, a default date and time will be applied which is determined as follows:\n  * If dateFrom and dateTo are both not provided, dateFrom is defaulted to today's date + 00:00:00 in the UTC timezone\n  * If dateFrom is not provided and dateTo is provided with a date in the past, dateFrom is defaulted to the date provided in dateTo + 00:00:00 in the UTC timezone\n  * If dateFrom is not provided and dateTo is provided with a date equal to or after today's date, dateFrom is defaulted to today's date provided in dateTo + 00:00:00 in the UTC timezone\n  * If dateFrom is provided with a date but without a time, the time is defaulted to 00:00:00 in the UTC timezone\n  * If dateFrom is provided with a date time in the future, the request is rejected\n\nExample: 2018-06-01T09:00:00Z",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "dateTo",
+          "in" : "query",
+          "description" : "Transactions will be returned that have been executed until this date and (optionally) time. The date-time must be provided in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and always in UTC timezone. This must be made explicit by providing value Z (for Zulu) as time zone designator. If not provided, a default date and time will be applied which is determined as follows:\n  * If dateTo and dateFrom are both not provided, dateTo is defaulted to today's date time + current time in the UTC timezone\n  * If dateTo is not provided and dateFrom is provided with a date in the past, dateTo is defaulted to the date provided in dateFrom + 23:59:59 in the UTC timezone\n  * If dateTo is not provided and dateFrom is provided with today's date, dateTo is defaulted to today's date + current time in the UTC timezone\n  * If dateTo is provided with a date in the past, the time is defaulted to 23:59:59 in the UTC timezone\n  * If dateTo is provided with a date equal to or after today's date, the time is defaulted to current time in the UTC timezone\n\nExample: 2018-06-30T18:00:00Z",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "currency",
+          "in" : "query",
+          "description" : "3 Letter ISO Currency Code (ISO 4217) for which transactions are requested. Required in case transactions are requested for a multi-currency account.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "pattern" : "[A-Z]{3,3}"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "description" : "Optional parameter to request the maximum number of transactions on the page, the next page of results can be requested via the next link",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "integer"
+          }
+        }, {
+          "name" : "next",
+          "in" : "query",
+          "description" : "A pagination hyperlink returned in the previous response. Use this parameter to retrieve the next set of transactions. If omitted, the endpoint returns the first page of results.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "headers" : {
+              "X-Request-ID" : {
+                "description" : "ID of the individual request determined by the initiating party",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-ING-AIS-TRANSACTION-VALIDITY-PERIOD" : {
+                "description" : "For the countries where there is transaction history period is defined, this header value holds such defined transaction history period. For countries where there is no transaction history period defined, this header is not returned. Check the Documentation tab for country-specific transaction history period.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-ING-AIS-ADJUSTED-DATEFROM" : {
+                "description" : "For the countries where transaction history period is defined and where the from date (dateFrom) is before the transaction history period, this header holds the value of the adjusted from date which was used to fetch the transaction result. If the from date (dateFrom) is after the transaction history period, this header will not be returned.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string",
+                  "format" : "date-time"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TransactionsResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/400BadRequest"
+          },
+          "401" : {
+            "$ref" : "#/components/responses/401Unauthorised"
+          },
+          "403" : {
+            "$ref" : "#/components/responses/403Forbidden"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/404NotFound"
+          },
+          "429" : {
+            "$ref" : "#/components/responses/429ThrottlingError"
+          },
+          "500" : {
+            "$ref" : "#/components/responses/500TechnicalError"
+          },
+          "503" : {
+            "$ref" : "#/components/responses/503ServiceUnavailable"
+          }
+        },
+        "deprecated" : true,
+        "security" : [ {
+          "ING-Access-Code-Security" : [ "payment-accounts:balances:view", "payment-accounts:transactions:view" ]
+        } ]
+      }
+    },
+    "/v1/openbanking/card-accounts/{account-id}/transactions" : {
+      "get" : {
+        "tags" : [ "Card Account Transactions" ],
+        "summary" : "Card Account Transactions endpoint",
+        "description" : "Provides transaction information for a given card account.",
+        "operationId" : "getCardAccountTransactionsV1",
+        "parameters" : [ {
+          "$ref" : "#/components/parameters/AccountIDInPath"
+        }, {
+          "$ref" : "#/components/parameters/RequestIdInHeader"
+        }, {
+          "$ref" : "#/components/parameters/AuthorizationBearerInHeader"
+        }, {
+          "$ref" : "#/components/parameters/SignatureInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DigestInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DateInHeader"
+        }, {
+          "name" : "dateFrom",
+          "in" : "query",
+          "description" : "Transactions will be returned that have been executed since this date and (optionally) time. The date-time must be provided in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and always in UTC timezone.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "dateTo",
+          "in" : "query",
+          "description" : "Transactions will be returned that have been executed until this date and (optionally) time. The date-time must be provided in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and always in UTC timezone.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "description" : "Optional parameter to request the maximum number of transactions on the page, the next page of results can be requested via the next link",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "integer"
+          }
+        }, {
+          "name" : "next",
+          "in" : "query",
+          "description" : "A pagination hyperlink returned in the previous response. Use this parameter to retrieve the next set of transactions. If omitted, the endpoint returns the first page of results.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "headers" : {
+              "X-Request-ID" : {
+                "description" : "ID of the individual request determined by the initiating party",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-ING-AIS-TRANSACTION-VALIDITY-PERIOD" : {
+                "description" : "For the countries where there is transaction history period is defined, this header value holds such defined transaction history period.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-ING-AIS-ADJUSTED-DATEFROM" : {
+                "description" : "For the countries where transaction history period is defined and where the from date (dateFrom) is before the transaction history period, this header holds the value of the adjusted from date which was used to fetch the transaction result.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string",
+                  "format" : "date-time"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CardTransactionsResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/400BadRequest"
+          },
+          "401" : {
+            "$ref" : "#/components/responses/401Unauthorised"
+          },
+          "403" : {
+            "$ref" : "#/components/responses/403Forbidden"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/404NotFound"
+          },
+          "429" : {
+            "$ref" : "#/components/responses/429ThrottlingError"
+          },
+          "500" : {
+            "$ref" : "#/components/responses/500TechnicalError"
+          },
+          "503" : {
+            "$ref" : "#/components/responses/503ServiceUnavailable"
+          }
+        },
+        "deprecated" : true,
+        "security" : [ {
+          "ING-Access-Code-Security" : [ "payment-accounts:balances:view", "payment-accounts:transactions:view" ]
+        } ]
+      }
+    },
+    "/v2/openbanking/accounts/{account-id}/transactions" : {
+      "get" : {
+        "tags" : [ "Account Transactions" ],
+        "summary" : "Account Transactions endpoint",
+        "description" : "Provides transaction information for a given account.",
+        "operationId" : "getAccountTransactionsV2",
+        "parameters" : [ {
+          "$ref" : "#/components/parameters/AccountIDInPath"
+        }, {
+          "$ref" : "#/components/parameters/RequestIdInHeader"
+        }, {
+          "$ref" : "#/components/parameters/AuthorizationBearerInHeader"
+        }, {
+          "$ref" : "#/components/parameters/SignatureInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DigestInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DateInHeader"
+        }, {
+          "name" : "fromDateTime",
+          "in" : "query",
+          "description" : "Transactions will be returned that have been executed since this date and (optionally) time. The date-time must be provided in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and always in UTC timezone. This must be made explicit by providing value Z (for Zulu) as time zone designator. If not provided, a default date and time will be applied which is determined as follows:\n  * If fromDateTime and toDateTime are both not provided, fromDateTime is defaulted to today's date + 00:00:00 in the UTC timezone\n  * If fromDateTime is not provided and toDateTime is provided with a date in the past, fromDateTime is defaulted to the date provided in toDateTime + 00:00:00 in the UTC timezone\n  * If fromDateTime is not provided and toDateTime is provided with a date equal to or after today's date, fromDateTime is defaulted to today's date provided in toDateTime + 00:00:00 in the UTC timezone\n  * If fromDateTime is provided with a date but without a time, the time is defaulted to 00:00:00 in the UTC timezone\n  * If fromDateTime is provided with a date time in the future, the request is rejected\n\nExample: 2018-06-01T09:00:00Z",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "toDateTime",
+          "in" : "query",
+          "description" : "Transactions will be returned that have been executed until this date and (optionally) time. The date-time must be provided in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and always in UTC timezone. This must be made explicit by providing value Z (for Zulu) as time zone designator. If not provided, a default date and time will be applied which is determined as follows:\n  * If toDateTime and fromDateTime are both not provided, toDateTime is defaulted to today's date time + current time in the UTC timezone\n  * If toDateTime is not provided and fromDateTime is provided with a date in the past, toDateTime is defaulted to the date provided in fromDateTime + 23:59:59 in the UTC timezone\n  * If toDateTime is not provided and fromDateTime is provided with today's date, toDateTime is defaulted to today's date + current time in the UTC timezone\n  * If toDateTime is provided with a date in the past, the time is defaulted to 23:59:59 in the UTC timezone\n  * If toDateTime is provided with a date equal to or after today's date, the time is defaulted to current time in the UTC timezone\n\nExample: 2018-06-30T18:00:00Z",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "currency",
+          "in" : "query",
+          "description" : "3 Letter ISO Currency Code (ISO 4217) for which transactions are requested. Required in case transactions are requested for a multi-currency account.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "pattern" : "[A-Z]{3,3}"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "description" : "Optional parameter to request the maximum number of transactions on the page, the next page of results can be requested via the next link",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "integer"
+          }
+        }, {
+          "name" : "next",
+          "in" : "query",
+          "description" : "A pagination hyperlink returned in the previous response. Use this parameter to retrieve the next set of transactions. If omitted, the endpoint returns the first page of results.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "headers" : {
+              "X-Request-ID" : {
+                "description" : "ID of the individual request determined by the initiating party",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-ING-AIS-TRANSACTION-VALIDITY-PERIOD" : {
+                "description" : "For the countries where there is transaction history period is defined, this header value holds such defined transaction history period. For countries where there is no transaction history period defined, this header is not returned. Check the Documentation tab for country-specific transaction history period.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-ING-AIS-ADJUSTED-DATEFROM" : {
+                "description" : "For the countries where transaction history period is defined and where the from date (dateFrom) is before the transaction history period, this header holds the value of the adjusted from date which was used to fetch the transaction result. If the from date (dateFrom) is after the transaction history period, this header will not be returned.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string",
+                  "format" : "date-time"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TransactionsResponseV2"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/400BadRequest"
+          },
+          "401" : {
+            "$ref" : "#/components/responses/401Unauthorised"
+          },
+          "403" : {
+            "$ref" : "#/components/responses/403Forbidden"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/404NotFound"
+          },
+          "429" : {
+            "$ref" : "#/components/responses/429ThrottlingError"
+          },
+          "500" : {
+            "$ref" : "#/components/responses/500TechnicalError"
+          },
+          "503" : {
+            "$ref" : "#/components/responses/503ServiceUnavailable"
+          }
+        },
+        "deprecated" : true,
+        "security" : [ {
+          "ING-Access-Code-Security" : [ "payment-accounts:balances:view", "payment-accounts:transactions:view" ]
+        } ]
+      }
+    },
+    "/v2/openbanking/accounts" : {
+      "get" : {
+        "tags" : [ "Account Details" ],
+        "summary" : "Account Details endpoint",
+        "description" : "Provides all granted accounts and will provide account details for the list of accounts. If there are no granted accounts at all, then it will return a 404.",
+        "operationId" : "listAccountsV2",
+        "parameters" : [ {
+          "$ref" : "#/components/parameters/RequestIdInHeader"
+        }, {
+          "$ref" : "#/components/parameters/AuthorizationBearerInHeader"
+        }, {
+          "$ref" : "#/components/parameters/JwsSignatureInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DigestInHeader"
+        }, {
+          "$ref" : "#/components/parameters/ContentTypeHeader"
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "headers" : {
+              "X-Request-ID" : {
+                "description" : "ID of the individual request determined by the initiating party",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-JWS-Signature" : {
+                "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AccountsResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/400BadRequestJWS"
+          },
+          "401" : {
+            "$ref" : "#/components/responses/401UnauthorisedJWS"
+          },
+          "403" : {
+            "$ref" : "#/components/responses/403ForbiddenJWS"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/404NotFoundJWS"
+          },
+          "429" : {
+            "$ref" : "#/components/responses/429ThrottlingErrorJWS"
+          },
+          "500" : {
+            "$ref" : "#/components/responses/500TechnicalErrorJWS"
+          }
+        },
+        "security" : [ {
+          "ING-Access-Code-Security" : [ "payment-accounts:balances:view", "payment-accounts:transactions:view" ]
+        } ]
+      }
+    },
+    "/v2/openbanking/accounts/{account-id}/balances" : {
+      "get" : {
+        "tags" : [ "Account Balance" ],
+        "summary" : "Account Balance endpoint",
+        "description" : "Provides balance information for a given account.",
+        "operationId" : "getAccountBalanceV2",
+        "parameters" : [ {
+          "$ref" : "#/components/parameters/AccountIDInPath"
+        }, {
+          "$ref" : "#/components/parameters/RequestIdInHeader"
+        }, {
+          "$ref" : "#/components/parameters/AuthorizationBearerInHeader"
+        }, {
+          "$ref" : "#/components/parameters/JwsSignatureInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DigestInHeader"
+        }, {
+          "$ref" : "#/components/parameters/ContentTypeHeader"
+        }, {
+          "name" : "balanceTypes",
+          "in" : "query",
+          "description" : "A comma separated list of ISO20022 balance type(s)",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "example" : "closingBooked,interimAvailable"
+          }
+        }, {
+          "name" : "currency",
+          "in" : "query",
+          "description" : "3 Letter ISO Currency Code (ISO 4217) for which transactions are requested. Required in case transactions are requested for a multi-currency account.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "pattern" : "[A-Z]{3,3}"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "headers" : {
+              "X-Request-ID" : {
+                "description" : "ID of the individual request determined by the initiating party",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-JWS-Signature" : {
+                "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BalancesResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/400BadRequestJWS"
+          },
+          "401" : {
+            "$ref" : "#/components/responses/401UnauthorisedJWS"
+          },
+          "403" : {
+            "$ref" : "#/components/responses/403ForbiddenJWS"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/404NotFoundJWS"
+          },
+          "429" : {
+            "$ref" : "#/components/responses/429ThrottlingErrorJWS"
+          },
+          "500" : {
+            "$ref" : "#/components/responses/500TechnicalErrorJWS"
+          },
+          "503" : {
+            "$ref" : "#/components/responses/503ServiceUnavailableJWS"
+          }
+        },
+        "security" : [ {
+          "ING-Access-Code-Security" : [ "payment-accounts:balances:view", "payment-accounts:transactions:view" ]
+        } ]
+      }
+    },
+    "/v3/openbanking/accounts/{account-id}/transactions/standard" : {
+      "get" : {
+        "tags" : [ "Account Transactions" ],
+        "summary" : "Account Transactions endpoint",
+        "description" : "Provides transaction information for a given account.",
+        "operationId" : "getAccountTransactionsV3Standard",
+        "parameters" : [ {
+          "$ref" : "#/components/parameters/AccountIDInPath"
+        }, {
+          "$ref" : "#/components/parameters/RequestIdInHeader"
+        }, {
+          "$ref" : "#/components/parameters/AuthorizationBearerInHeader"
+        }, {
+          "$ref" : "#/components/parameters/JwsSignatureInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DigestInHeader"
+        }, {
+          "$ref" : "#/components/parameters/ContentTypeHeader"
+        }, {
+          "name" : "fromDateTime",
+          "in" : "query",
+          "description" : "Transactions will be returned that have been executed since this date and (optionally) time. The date-time must be provided in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and always in UTC timezone. This must be made explicit by providing value Z (for Zulu) as time zone designator. If not provided, a default date and time will be applied which is determined as follows:\n  * If fromDateTime and toDateTime are both not provided, fromDateTime is defaulted to today's date + 00:00:00 in the UTC timezone\n  * If fromDateTime is not provided and toDateTime is provided with a date in the past, fromDateTime is defaulted to the date provided in toDateTime + 00:00:00 in the UTC timezone\n  * If fromDateTime is not provided and toDateTime is provided with a date equal to or after today's date, fromDateTime is defaulted to today's date provided in toDateTime + 00:00:00 in the UTC timezone\n  * If fromDateTime is provided with a date but without a time, the time is defaulted to 00:00:00 in the UTC timezone\n  * If fromDateTime is provided with a date time in the future, the request is rejected\n\nExample: 2018-06-01T09:00:00Z",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "toDateTime",
+          "in" : "query",
+          "description" : "Transactions will be returned that have been executed until this date and (optionally) time. The date-time must be provided in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and always in UTC timezone. This must be made explicit by providing value Z (for Zulu) as time zone designator. If not provided, a default date and time will be applied which is determined as follows:\n  * If toDateTime and fromDateTime are both not provided, toDateTime is defaulted to today's date time + current time in the UTC timezone\n  * If toDateTime is not provided and fromDateTime is provided with a date in the past, toDateTime is defaulted to the date provided in fromDateTime + 23:59:59 in the UTC timezone\n  * If toDateTime is not provided and fromDateTime is provided with today's date, toDateTime is defaulted to today's date + current time in the UTC timezone\n  * If toDateTime is provided with a date in the past, the time is defaulted to 23:59:59 in the UTC timezone\n  * If toDateTime is provided with a date equal to or after today's date, the time is defaulted to current time in the UTC timezone\n\nExample: 2018-06-30T18:00:00Z",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "currency",
+          "in" : "query",
+          "description" : "3 Letter ISO Currency Code (ISO 4217) for which transactions are requested. Required in case transactions are requested for a multi-currency account.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "pattern" : "[A-Z]{3,3}"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "description" : "Optional parameter to request the maximum number of transactions on the page, the next page of results can be requested via the next link",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "integer"
+          }
+        }, {
+          "name" : "next",
+          "in" : "query",
+          "description" : "A pagination hyperlink returned in the previous response. Use this parameter to retrieve the next set of transactions. If omitted, the endpoint returns the first page of results.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "headers" : {
+              "X-Request-ID" : {
+                "description" : "ID of the individual request determined by the initiating party",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-JWS-Signature" : {
+                "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-ING-AIS-TRANSACTION-VALIDITY-PERIOD" : {
+                "description" : "For the countries where there is transaction history period is defined, this header value holds such defined transaction history period. For countries where there is no transaction history period defined, this header is not returned. Check the Documentation tab for country-specific transaction history period.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-ING-AIS-ADJUSTED-DATEFROM" : {
+                "description" : "For the countries where transaction history period is defined and where the from date (dateFrom) is before the transaction history period, this header holds the value of the adjusted from date which was used to fetch the transaction result. If the from date (dateFrom) is after the transaction history period, this header will not be returned.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string",
+                  "format" : "date-time"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TransactionsResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/400BadRequestJWS"
+          },
+          "401" : {
+            "$ref" : "#/components/responses/401UnauthorisedJWS"
+          },
+          "403" : {
+            "$ref" : "#/components/responses/403ForbiddenJWS"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/404NotFoundJWS"
+          },
+          "429" : {
+            "$ref" : "#/components/responses/429ThrottlingErrorJWS"
+          },
+          "500" : {
+            "$ref" : "#/components/responses/500TechnicalErrorJWS"
+          },
+          "503" : {
+            "$ref" : "#/components/responses/503ServiceUnavailableJWS"
+          }
+        },
+        "security" : [ {
+          "ING-Access-Code-Security" : [ "payment-accounts:balances:view", "payment-accounts:transactions:view" ]
+        } ]
+      }
+    },
+    "/v3/openbanking/accounts/{account-id}/transactions/extended" : {
+      "get" : {
+        "tags" : [ "Account Transactions" ],
+        "summary" : "Account Transactions endpoint",
+        "description" : "Provides transaction information for a given account.",
+        "operationId" : "getAccountTransactionsV3Extended",
+        "parameters" : [ {
+          "$ref" : "#/components/parameters/AccountIDInPath"
+        }, {
+          "$ref" : "#/components/parameters/RequestIdInHeader"
+        }, {
+          "$ref" : "#/components/parameters/AuthorizationBearerInHeader"
+        }, {
+          "$ref" : "#/components/parameters/JwsSignatureInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DigestInHeader"
+        }, {
+          "$ref" : "#/components/parameters/ContentTypeHeader"
+        }, {
+          "name" : "fromDateTime",
+          "in" : "query",
+          "description" : "Transactions will be returned that have been executed since this date and (optionally) time. The date-time must be provided in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and always in UTC timezone.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "toDateTime",
+          "in" : "query",
+          "description" : "Transactions will be returned that have been executed until this date and (optionally) time. The date-time must be provided in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and always in UTC timezone.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "currency",
+          "in" : "query",
+          "description" : "3 Letter ISO Currency Code (ISO 4217) for which transactions are requested. Required in case transactions are requested for a multi-currency account.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "pattern" : "[A-Z]{3,3}"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "description" : "Optional parameter to request the maximum number of transactions on the page, the next page of results can be requested via the next link",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "integer"
+          }
+        }, {
+          "name" : "next",
+          "in" : "query",
+          "description" : "A pagination hyperlink returned in the previous response. Use this parameter to retrieve the next set of transactions. If omitted, the endpoint returns the first page of results.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "headers" : {
+              "X-Request-ID" : {
+                "description" : "ID of the individual request determined by the initiating party",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-JWS-Signature" : {
+                "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-ING-AIS-TRANSACTION-VALIDITY-PERIOD" : {
+                "description" : "For the countries where there is transaction history period is defined, this header value holds such defined transaction history period.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-ING-AIS-ADJUSTED-DATEFROM" : {
+                "description" : "For the countries where transaction history period is defined and where the from date (dateFrom) is before the transaction history period, this header holds the value of the adjusted from date which was used to fetch the transaction result.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string",
+                  "format" : "date-time"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TransactionsResponseV2"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/400BadRequestJWS"
+          },
+          "401" : {
+            "$ref" : "#/components/responses/401UnauthorisedJWS"
+          },
+          "403" : {
+            "$ref" : "#/components/responses/403ForbiddenJWS"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/404NotFoundJWS"
+          },
+          "429" : {
+            "$ref" : "#/components/responses/429ThrottlingErrorJWS"
+          },
+          "500" : {
+            "$ref" : "#/components/responses/500TechnicalErrorJWS"
+          },
+          "503" : {
+            "$ref" : "#/components/responses/503ServiceUnavailableJWS"
+          }
+        },
+        "security" : [ {
+          "ING-Access-Code-Security" : [ "payment-accounts:balances:view", "payment-accounts:transactions:view" ]
+        } ]
+      }
+    },
+    "/v2/openbanking/card-accounts/{account-id}/transactions" : {
+      "get" : {
+        "tags" : [ "Card Account Transactions" ],
+        "summary" : "Card Account Transactions endpoint",
+        "description" : "Provides transaction information for a given card account.",
+        "operationId" : "getCardAccountTransactionsV2",
+        "parameters" : [ {
+          "$ref" : "#/components/parameters/AccountIDInPath"
+        }, {
+          "$ref" : "#/components/parameters/RequestIdInHeader"
+        }, {
+          "$ref" : "#/components/parameters/AuthorizationBearerInHeader"
+        }, {
+          "$ref" : "#/components/parameters/JwsSignatureInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DigestInHeader"
+        }, {
+          "$ref" : "#/components/parameters/ContentTypeHeader"
+        }, {
+          "name" : "fromDateTime",
+          "in" : "query",
+          "description" : "Transactions will be returned that have been executed since this date and (optionally) time. The date-time must be provided in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and always in UTC timezone.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "toDateTime",
+          "in" : "query",
+          "description" : "Transactions will be returned that have been executed until this date and (optionally) time. The date-time must be provided in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and always in UTC timezone.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "description" : "Optional parameter to request the maximum number of transactions on the page, the next page of results can be requested via the next link",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "integer"
+          }
+        }, {
+          "name" : "next",
+          "in" : "query",
+          "description" : "A pagination hyperlink returned in the previous response. Use this parameter to retrieve the next set of transactions. If omitted, the endpoint returns the first page of results.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "headers" : {
+              "X-Request-ID" : {
+                "description" : "ID of the individual request determined by the initiating party",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-JWS-Signature" : {
+                "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-ING-AIS-TRANSACTION-VALIDITY-PERIOD" : {
+                "description" : "For the countries where there is transaction history period is defined, this header value holds such defined transaction history period.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-ING-AIS-ADJUSTED-DATEFROM" : {
+                "description" : "For the countries where transaction history period is defined and where the from date (dateFrom) is before the transaction history period, this header holds the value of the adjusted from date which was used to fetch the transaction result.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string",
+                  "format" : "date-time"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CardTransactionsResponse"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/400BadRequestJWS"
+          },
+          "401" : {
+            "$ref" : "#/components/responses/401UnauthorisedJWS"
+          },
+          "403" : {
+            "$ref" : "#/components/responses/403ForbiddenJWS"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/404NotFoundJWS"
+          },
+          "429" : {
+            "$ref" : "#/components/responses/429ThrottlingErrorJWS"
+          },
+          "500" : {
+            "$ref" : "#/components/responses/500TechnicalErrorJWS"
+          },
+          "503" : {
+            "$ref" : "#/components/responses/503ServiceUnavailableJWS"
+          }
+        },
+        "security" : [ {
+          "ING-Access-Code-Security" : [ "payment-accounts:balances:view", "payment-accounts:transactions:view" ]
+        } ]
+      }
+    },
+    "/v1/openbanking/accounts/{account-id}/statement-messages" : {
+      "get" : {
+        "tags" : [ "Statement-messages" ],
+        "summary" : "Statement-messages endpoint",
+        "description" : "Provides statement message information for a given account.",
+        "operationId" : "getAccountStatementMessages",
+        "parameters" : [ {
+          "$ref" : "#/components/parameters/AccountIDInPath"
+        }, {
+          "$ref" : "#/components/parameters/RequestIdInHeader"
+        }, {
+          "$ref" : "#/components/parameters/AuthorizationBearerInHeader"
+        }, {
+          "$ref" : "#/components/parameters/JwsSignatureInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DigestInHeader"
+        }, {
+          "$ref" : "#/components/parameters/ContentTypeHeader"
+        }, {
+          "name" : "fromDateTime",
+          "in" : "query",
+          "description" : "Transactions will be returned that have been executed since this date and time. The date and time must be provided in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and always in UTC timezone. This must be made explicit by providing value Z (for Zulu) as time zone designator.\n**Recommendation**: Leave fromDateTime empty when you as an API consumer want to have all the transactions from the start of the bookdate.\n**Important considerations**: - If fromDateTime is provided in the future, it will be interpreted as not provided, and the API will return all the transactions from the start of the bookdate.\nValid example: 2018-06-01T09:00:00Z",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "toDateTime",
+          "in" : "query",
+          "description" : "Transactions will be returned that have been executed until this date and time. The date and time must be provided in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and always in UTC timezone. This must be made explicit by providing value Z (for Zulu) as time zone designator.\n**Recommendation**: Always fill date and time as part of the toDateTime. When fromDateTime and toDateTime are filled the fromDateTime cannot be after the toDateTime.\n**Important considerations**: - If toDateTime is not provided, or it's in the future, it will be treated as the current date and time.\nExample: 2018-06-30T18:00:00Z",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "bookDate",
+          "in" : "query",
+          "description" : "The date for which the client is requesting transactions. This date must not be older than 7 days before the current date. Current day + 1 is permitted, but any date further in the future is not allowed.",
+          "required" : true,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date"
+          }
+        }, {
+          "name" : "currency",
+          "in" : "query",
+          "description" : "3 Letter ISO Currency Code (ISO 4217) for which transactions are requested. Required in case transactions are requested for a multi-currency account.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "pattern" : "[A-Z]{3,3}"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "description" : "Optional parameter to request the maximum number of transactions on the page, the next page of results can be requested via the next link",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "integer"
+          }
+        }, {
+          "name" : "next",
+          "in" : "query",
+          "description" : "A pagination hyperlink returned in the previous response. Use this parameter to retrieve the next set of transactions. If omitted, the endpoint returns the first page of results.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "headers" : {
+              "X-ING-Response-ID" : {
+                "description" : "ID of the individual request determined by the initiating party",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-JWS-Signature" : {
+                "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-Next-Page" : {
+                "description" : "The next page link holds a reference to the datebase of the local backoffice in which the account resides. It revers to the last transaction fetch in the previous response.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-Next-Bookdate" : {
+                "description" : "The date for which ING expects to receive statement message requests after the data is fetch from the current bookdate.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string",
+                  "format" : "date"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Camt052Document"
+                }
+              }
+            }
+          },
+          "204" : {
+            "description" : "No content",
+            "headers" : {
+              "X-ING-Response-ID" : {
+                "description" : "ID of the individual request determined by the initiating party",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-JWS-Signature" : {
+                "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-Next-Bookdate" : {
+                "description" : "The date for which ING expects to receive statement message requests after the data is fetch from the current bookdate.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string",
+                  "format" : "date"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/400BadRequestJWSWithSubcode"
+          },
+          "401" : {
+            "$ref" : "#/components/responses/401UnauthorisedJWSWithSubcode"
+          },
+          "403" : {
+            "$ref" : "#/components/responses/403ForbiddenJWSWithSubcode"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/404NotFoundJWSWithSubcode"
+          },
+          "429" : {
+            "$ref" : "#/components/responses/429ThrottlingErrorJWSWithSubcode"
+          },
+          "500" : {
+            "$ref" : "#/components/responses/500TechnicalErrorJWSWithSubcode"
+          },
+          "503" : {
+            "$ref" : "#/components/responses/503ServiceUnavailableJWSWithSubcode"
+          }
+        },
+        "deprecated" : true,
+        "security" : [ {
+          "ING-Access-Code-Security" : [ "payment-accounts:balances:view", "payment-accounts:transactions:view" ]
+        } ]
+      }
+    },
+    "/v1/openbanking/accounts/{account-id}/statement-messages/camt052" : {
+      "get" : {
+        "tags" : [ "Statement-messages" ],
+        "summary" : "Statement-messages camt052 endpoint",
+        "description" : "Provides statement message information for a given account.",
+        "operationId" : "getAccountStatementMessagesCamt052",
+        "parameters" : [ {
+          "$ref" : "#/components/parameters/AccountIDInPath"
+        }, {
+          "$ref" : "#/components/parameters/RequestIdInHeader"
+        }, {
+          "$ref" : "#/components/parameters/AuthorizationBearerInHeader"
+        }, {
+          "$ref" : "#/components/parameters/JwsSignatureInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DigestInHeader"
+        }, {
+          "$ref" : "#/components/parameters/ContentTypeHeader"
+        }, {
+          "name" : "fromDateTime",
+          "in" : "query",
+          "description" : "Transactions will be returned that have been executed since this date and time. The date and time must be provided in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and always in UTC timezone. This must be made explicit by providing value Z (for Zulu) as time zone designator.\n**Recommendation**: Leave fromDateTime empty when you as an API consumer want to have all the transactions from the start of the bookdate.\n**Important considerations**: - If fromDateTime is provided in the future, it will be interpreted as not provided, and the API will return all the transactions from the start of the bookdate.\nValid example: 2018-06-01T09:00:00Z",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "toDateTime",
+          "in" : "query",
+          "description" : "Transactions will be returned that have been executed until this date and time. The date and time must be provided in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and always in UTC timezone. This must be made explicit by providing value Z (for Zulu) as time zone designator.\n**Recommendation**: Always fill date and time as part of the toDateTime. When fromDateTime and toDateTime are filled the fromDateTime cannot be after the toDateTime.\n**Important considerations**: - If toDateTime is not provided, or it's in the future, it will be treated as the current date and time.\nExample: 2018-06-30T18:00:00Z",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "bookDate",
+          "in" : "query",
+          "description" : "The date for which the client is requesting transactions. This date must not be older than 7 days before the current date. Current day + 1 is permitted, but any date further in the future is not allowed.",
+          "required" : true,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date"
+          }
+        }, {
+          "name" : "currency",
+          "in" : "query",
+          "description" : "3 Letter ISO Currency Code (ISO 4217) for which transactions are requested. Required in case transactions are requested for a multi-currency account.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "pattern" : "[A-Z]{3,3}"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "description" : "Optional parameter to request the maximum number of transactions on the page, the next page of results can be requested via the next link",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "integer"
+          }
+        }, {
+          "name" : "next",
+          "in" : "query",
+          "description" : "A pagination hyperlink returned in the previous response. Use this parameter to retrieve the next set of transactions. If omitted, the endpoint returns the first page of results.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "headers" : {
+              "X-ING-Response-ID" : {
+                "description" : "ID of the individual request determined by the initiating party",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-JWS-Signature" : {
+                "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-Next-Page" : {
+                "description" : "The next page link holds a reference to the datebase of the local backoffice in which the account resides. It revers to the last transaction fetch in the previous response.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-Next-Bookdate" : {
+                "description" : "The date for which ING expects to receive statement message requests after the data is fetch from the current bookdate.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string",
+                  "format" : "date"
+                }
+              },
+              "X-fromDateTime" : {
+                "description" : "The from Date and Time which is used by ING for creating the statement messages response. Timezone must be in: UTC timezone",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string",
+                  "format" : "date-time"
+                }
+              },
+              "X-toDateTime" : {
+                "description" : "The to Date and Time which is used by ING for creating the statement messages response. Timezone must be in: UTC timezone",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string",
+                  "format" : "date-time"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Camt052Document"
+                }
+              }
+            }
+          },
+          "204" : {
+            "description" : "No content",
+            "headers" : {
+              "X-ING-Response-ID" : {
+                "description" : "ID of the individual request determined by the initiating party",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-JWS-Signature" : {
+                "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-Next-Bookdate" : {
+                "description" : "The date for which ING expects to receive statement message requests after the data is fetch from the current bookdate.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string",
+                  "format" : "date"
+                }
+              },
+              "X-fromDateTime" : {
+                "description" : "The from Date and Time which is used by ING for creating the statement messages response. Timezone must be in: UTC timezone",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string",
+                  "format" : "date-time"
+                }
+              },
+              "X-toDateTime" : {
+                "description" : "The to Date and Time which is used by ING for creating the statement messages response. Timezone must be in: UTC timezone",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string",
+                  "format" : "date-time"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/400BadRequestJWSWithSubcode"
+          },
+          "401" : {
+            "$ref" : "#/components/responses/401UnauthorisedJWSWithSubcode"
+          },
+          "403" : {
+            "$ref" : "#/components/responses/403ForbiddenJWSWithSubcode"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/404NotFoundJWSWithSubcode"
+          },
+          "429" : {
+            "$ref" : "#/components/responses/429ThrottlingErrorJWSWithSubcode"
+          },
+          "500" : {
+            "$ref" : "#/components/responses/500TechnicalErrorJWSWithSubcode"
+          },
+          "503" : {
+            "$ref" : "#/components/responses/503ServiceUnavailableJWSWithSubcode"
+          }
+        },
+        "security" : [ {
+          "ING-Access-Code-Security" : [ "payment-accounts:balances:view", "payment-accounts:transactions:view" ]
+        } ]
+      }
+    },
+    "/v1/openbanking/accounts/{account-id}/statement-messages/camt053" : {
+      "get" : {
+        "tags" : [ "Statement-messages" ],
+        "summary" : "Statement-messages camt053 endpoint",
+        "description" : "Provides statement message information for a given account.",
+        "operationId" : "getAccountStatementMessagesCamt053",
+        "parameters" : [ {
+          "$ref" : "#/components/parameters/AccountIDInPath"
+        }, {
+          "$ref" : "#/components/parameters/RequestIdInHeader"
+        }, {
+          "$ref" : "#/components/parameters/AuthorizationBearerInHeader"
+        }, {
+          "$ref" : "#/components/parameters/JwsSignatureInHeader"
+        }, {
+          "$ref" : "#/components/parameters/DigestInHeader"
+        }, {
+          "$ref" : "#/components/parameters/ContentTypeHeader"
+        }, {
+          "name" : "bookDate",
+          "in" : "query",
+          "description" : "The date for which the client is requesting transactions. This date must not be older than 18 months before the current date. Current day + 1 is permitted, but any date further in the future is not allowed.",
+          "required" : true,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date"
+          }
+        }, {
+          "name" : "currency",
+          "in" : "query",
+          "description" : "3 Letter ISO Currency Code (ISO 4217) for which transactions are requested. Required in case transactions are requested for a multi-currency account.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string",
+            "pattern" : "[A-Z]{3,3}"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "description" : "Optional parameter to request the maximum number of transactions on the page, the next page of results can be requested via the next link",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "integer"
+          }
+        }, {
+          "name" : "next",
+          "in" : "query",
+          "description" : "A pagination hyperlink returned in the previous response. Use this parameter to retrieve the next set of transactions. If omitted, the endpoint returns the first page of results.",
+          "required" : false,
+          "style" : "form",
+          "explode" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "headers" : {
+              "X-ING-Response-ID" : {
+                "description" : "ID of the individual request determined by the initiating party",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-JWS-Signature" : {
+                "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-Next-Page" : {
+                "description" : "The next page link holds a reference to the datebase of the local backoffice in which the account resides. It revers to the last transaction fetch in the previous response.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-Next-Bookdate" : {
+                "description" : "The date for which ING expects to receive statement message requests after the data is fetch from the current bookdate.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string",
+                  "format" : "date"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Camt053Document"
+                }
+              }
+            }
+          },
+          "204" : {
+            "description" : "No content",
+            "headers" : {
+              "X-ING-Response-ID" : {
+                "description" : "ID of the individual request determined by the initiating party",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-JWS-Signature" : {
+                "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              },
+              "X-Next-Bookdate" : {
+                "description" : "The date for which ING expects to receive statement message requests after the data is fetch from the current bookdate.",
+                "style" : "simple",
+                "explode" : false,
+                "schema" : {
+                  "type" : "string",
+                  "format" : "date"
+                }
+              }
+            }
+          },
+          "400" : {
+            "$ref" : "#/components/responses/400BadRequestJWSWithSubcode"
+          },
+          "401" : {
+            "$ref" : "#/components/responses/401UnauthorisedJWSWithSubcode"
+          },
+          "403" : {
+            "$ref" : "#/components/responses/403ForbiddenJWSWithSubcode"
+          },
+          "404" : {
+            "$ref" : "#/components/responses/404NotFoundJWSWithSubcode"
+          },
+          "429" : {
+            "$ref" : "#/components/responses/429ThrottlingErrorJWSWithSubcode"
+          },
+          "500" : {
+            "$ref" : "#/components/responses/500TechnicalErrorJWSWithSubcode"
+          },
+          "503" : {
+            "$ref" : "#/components/responses/503ServiceUnavailableJWSWithSubcode"
+          }
+        },
+        "security" : [ {
+          "ING-Access-Code-Security" : [ "payment-accounts:balances:view", "payment-accounts:transactions:view" ]
+        } ]
+      }
+    }
+  },
+  "components" : {
+    "schemas" : {
+      "Account" : {
+        "type" : "object",
+        "properties" : {
+          "resourceId" : {
+            "type" : "string",
+            "format" : "uuid",
+            "description" : "This is the data element to be used in the path when retrieving data from a dedicated account.",
+            "example" : "7de0041d-4f25-4b6c-a885-0bbeb1eab220"
+          },
+          "iban" : {
+            "type" : "string",
+            "description" : "This is the IBAN of the account belonging to the id",
+            "example" : "NL69INGB0123456789"
+          },
+          "name" : {
+            "type" : "string",
+            "description" : "Name of the account holder as registered at ING",
+            "example" : "A. Van Dijk"
+          },
+          "currency" : {
+            "type" : "string",
+            "description" : "3 Letter ISO Currency Code: ISO 4217 code",
+            "example" : "EUR",
+            "pattern" : "[A-Z]{3,3}"
+          },
+          "product" : {
+            "type" : "string",
+            "description" : "Product name for the account",
+            "example" : "Current Account"
+          },
+          "_links" : {
+            "$ref" : "#/components/schemas/AccountLinks"
+          }
+        },
+        "required" : [ "_links", "currency", "name", "product", "resourceId" ]
+      },
+      "AccountsResponse" : {
+        "type" : "object",
+        "properties" : {
+          "accounts" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/Account"
+            },
+            "minItems" : 0
+          }
+        },
+        "required" : [ "accounts" ]
+      },
+      "AccountLinks" : {
+        "type" : "object",
+        "properties" : {
+          "balances" : {
+            "$ref" : "#/components/schemas/HrefType"
+          },
+          "transactions" : {
+            "$ref" : "#/components/schemas/HrefTypeList"
+          }
+        }
+      },
+      "HrefType" : {
+        "type" : "object",
+        "properties" : {
+          "href" : {
+            "type" : "string",
+            "description" : "Link to get a resource"
+          }
+        }
+      },
+      "HrefTypeList" : {
+        "type" : "object",
+        "properties" : {
+          "hrefs" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/HrefType"
+            },
+            "minItems" : 0
+          }
+        }
+      },
+      "Amount" : {
+        "type" : "object",
+        "properties" : {
+          "currency" : {
+            "type" : "string",
+            "description" : "3 Letter ISO Currency Code: ISO 4217 code",
+            "example" : "EUR",
+            "pattern" : "[A-Z]{3,3}"
+          },
+          "amount" : {
+            "type" : "number",
+            "format" : "double",
+            "description" : "The amount given with fractional digits, where fractions must be\ncompliant to the currency definition. The decimal separator is a dot.\nThe number of fractional digits (or minor unit of currency) must\ncomply with ISO 4217. totalDigits 18 fractionDigits 5.\nThis can include a \"-\" in case of a debit amount.",
+            "example" : 100.12
+          }
+        },
+        "required" : [ "amount", "currency" ],
+        "title" : "amount"
+      },
+      "Category" : {
+        "type" : "string",
+        "description" : "The value for the category property indicates the importance of the error that is returned and MUST be one of the values ERROR - Indicates that operation has been completed with errors. WARNING - Indicates that operation has been successfully completed but there is/are warnings about the operation",
+        "enum" : [ "WARNING", "ERROR" ]
+      },
+      "TPPMessage" : {
+        "type" : "object",
+        "description" : "TPP Messages - In case of any error.",
+        "example" : {
+          "code" : "ING_ERROR",
+          "text" : "Some descriptive error message",
+          "category" : "ERROR"
+        },
+        "properties" : {
+          "code" : {
+            "type" : "string",
+            "description" : "One of a server-defined set of error codes",
+            "enum" : [ "FORMAT_ERROR", "ING_ERROR", "INVALID_HEADER", "NOT_FOUND", "PERIOD_INVALID", "RESOURCE_UNKNOWN", "REQUESTED_BALANCES_INVALID", "REQUESTED_CURRENCY_INVALID", "SERVICE_BLOCKED", "SERVICE_UNAVAILABLE", "THROTTLING_ERROR" ]
+          },
+          "text" : {
+            "type" : "string",
+            "description" : "Additional explaining text",
+            "maxLength" : 512
+          },
+          "category" : {
+            "$ref" : "#/components/schemas/Category"
+          },
+          "path" : {
+            "type" : "string",
+            "description" : "The path of the element of the request message which provoked this error message"
+          }
+        },
+        "required" : [ "category", "code" ]
+      },
+      "TPPMessages" : {
+        "type" : "object",
+        "properties" : {
+          "tppMessages" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/TPPMessage"
+            },
+            "minItems" : 1
+          }
+        },
+        "required" : [ "tppMessages" ]
+      },
+      "TPPMessageWithSubcode" : {
+        "type" : "object",
+        "description" : "TPP Messages - In case of any error.",
+        "example" : {
+          "code" : "ING_ERROR",
+          "subcode" : "1.1.000",
+          "text" : "Some descriptive error message",
+          "category" : "ERROR"
+        },
+        "properties" : {
+          "code" : {
+            "type" : "string",
+            "description" : "One of a server-defined set of error codes",
+            "enum" : [ "FORMAT_ERROR", "ING_ERROR", "INVALID_HEADER", "NOT_FOUND", "PERIOD_INVALID", "RESOURCE_UNKNOWN", "REQUESTED_BALANCES_INVALID", "REQUESTED_CURRENCY_INVALID", "SERVICE_BLOCKED", "SERVICE_UNAVAILABLE", "THROTTLING_ERROR" ]
+          },
+          "subcode" : {
+            "type" : "string",
+            "description" : "Error code identifier with additional situation code"
+          },
+          "text" : {
+            "type" : "string",
+            "description" : "Additional explaining text",
+            "maxLength" : 512
+          },
+          "category" : {
+            "$ref" : "#/components/schemas/Category"
+          },
+          "path" : {
+            "type" : "string",
+            "description" : "The path of the element of the request message which provoked this error message"
+          }
+        },
+        "required" : [ "category", "code" ]
+      },
+      "TPPMessagesWithSubcode" : {
+        "type" : "object",
+        "properties" : {
+          "tppMessages" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/TPPMessageWithSubcode"
+            },
+            "minItems" : 1
+          }
+        },
+        "required" : [ "tppMessages" ]
+      },
+      "TransactionsResponse" : {
+        "type" : "object",
+        "properties" : {
+          "account" : {
+            "$ref" : "#/components/schemas/AccountReferenceIban"
+          },
+          "transactions" : {
+            "$ref" : "#/components/schemas/Transactions"
+          }
+        },
+        "required" : [ "transactions" ]
+      },
+      "Transactions" : {
+        "type" : "object",
+        "properties" : {
+          "booked" : {
+            "type" : "array",
+            "default" : [ ],
+            "items" : {
+              "$ref" : "#/components/schemas/Transaction"
+            },
+            "minItems" : 0
+          },
+          "pending" : {
+            "type" : "array",
+            "default" : [ ],
+            "items" : {
+              "$ref" : "#/components/schemas/Transaction"
+            },
+            "minItems" : 0
+          },
+          "info" : {
+            "type" : "array",
+            "default" : [ ],
+            "items" : {
+              "$ref" : "#/components/schemas/Transaction"
+            },
+            "minItems" : 0
+          },
+          "_links" : {
+            "$ref" : "#/components/schemas/LinksNext"
+          }
+        },
+        "required" : [ "booked", "pending" ]
+      },
+      "LinksNext" : {
+        "type" : "object",
+        "description" : "Link to the next set of transactions.",
+        "properties" : {
+          "next" : {
+            "$ref" : "#/components/schemas/HrefType"
+          }
+        },
+        "required" : [ "next" ]
+      },
+      "Transaction" : {
+        "type" : "object",
+        "properties" : {
+          "transactionId" : {
+            "type" : "string",
+            "description" : "The unique identifier submitted by ING to the entry (transaction)",
+            "example" : "trx123456789"
+          },
+          "endToEndId" : {
+            "type" : "string",
+            "description" : "Unique transaction reference given by the initiator of the transaction which can be followed throughout the payment chain. If this information is not available, this will be defaulted to \"Not Provided\".",
+            "example" : "EndToEndID1234567890"
+          },
+          "bookingDate" : {
+            "type" : "string",
+            "format" : "date",
+            "example" : 1511222400000
+          },
+          "valueDate" : {
+            "type" : "string",
+            "format" : "date",
+            "example" : 1511222400000
+          },
+          "executionDateTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Date and time at which the transaction was executed. The date-time is in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and in the UTC timezone. This is made explicit by value Z (for Zulu) being returned as time zone designator.",
+            "example" : 1530436614991
+          },
+          "transactionAmount" : {
+            "$ref" : "#/components/schemas/Amount"
+          },
+          "creditorName" : {
+            "type" : "string",
+            "description" : "Name of the creditor if a \"Debited\" transaction",
+            "example" : "Creditor Name"
+          },
+          "creditorAccount" : {
+            "$ref" : "#/components/schemas/CounterpartyAccount"
+          },
+          "debtorName" : {
+            "type" : "string",
+            "description" : "Name of the debtor if a \"Credited\" transaction",
+            "example" : "Debtor Name"
+          },
+          "debtorAccount" : {
+            "$ref" : "#/components/schemas/CounterpartyAccount"
+          },
+          "transactionType" : {
+            "type" : "string",
+            "description" : "Transaction type of the transaction",
+            "example" : "Sepa Credit Transfer"
+          },
+          "remittanceInformationUnstructured" : {
+            "type" : "string",
+            "description" : "Unstructured remittance information",
+            "example" : "Unstructured remittance information example"
+          },
+          "remittanceInformationStructured" : {
+            "type" : "object",
+            "description" : "Remittance information in a structured way",
+            "properties" : {
+              "referenceType" : {
+                "type" : "string",
+                "description" : "Type of structured remittance information",
+                "example" : "SCOR"
+              },
+              "referenceIssuer" : {
+                "type" : "string",
+                "description" : "Identification of the issuer of the reference document type.",
+                "example" : "ISO"
+              },
+              "reference" : {
+                "type" : "string",
+                "description" : "The actual structured remittance information",
+                "example" : "RF18539007547034"
+              }
+            }
+          }
+        },
+        "required" : [ "endToEndId", "executionDateTime", "transactionAmount", "transactionId" ]
+      },
+      "TransactionsResponseV2" : {
+        "type" : "object",
+        "properties" : {
+          "account" : {
+            "$ref" : "#/components/schemas/AccountReferenceIban"
+          },
+          "transactions" : {
+            "$ref" : "#/components/schemas/TransactionsV2"
+          }
+        },
+        "required" : [ "transactions" ]
+      },
+      "TransactionsV2" : {
+        "type" : "object",
+        "properties" : {
+          "booked" : {
+            "type" : "array",
+            "default" : [ ],
+            "items" : {
+              "$ref" : "#/components/schemas/TransactionV2"
+            },
+            "minItems" : 0
+          },
+          "pending" : {
+            "type" : "array",
+            "default" : [ ],
+            "items" : {
+              "$ref" : "#/components/schemas/TransactionV2"
+            },
+            "minItems" : 0
+          },
+          "info" : {
+            "type" : "array",
+            "default" : [ ],
+            "items" : {
+              "$ref" : "#/components/schemas/TransactionV2"
+            },
+            "minItems" : 0
+          },
+          "_links" : {
+            "$ref" : "#/components/schemas/LinksNext"
+          }
+        },
+        "required" : [ "booked", "pending" ]
+      },
+      "TransactionV2" : {
+        "type" : "object",
+        "properties" : {
+          "transactionId" : {
+            "type" : "string",
+            "example" : "trx123456789"
+          },
+          "batchIndicator" : {
+            "type" : "boolean",
+            "default" : false
+          },
+          "batchNumberOfTransactions" : {
+            "type" : "integer"
+          },
+          "endToEndId" : {
+            "type" : "string",
+            "example" : "EndToEndID1234567890"
+          },
+          "mandateId" : {
+            "type" : "string"
+          },
+          "checkId" : {
+            "type" : "string"
+          },
+          "creditorId" : {
+            "type" : "string"
+          },
+          "bookingDate" : {
+            "type" : "string",
+            "format" : "date"
+          },
+          "valueDate" : {
+            "type" : "string",
+            "format" : "date"
+          },
+          "executionDateTime" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "transactionAmount" : {
+            "$ref" : "#/components/schemas/Amount"
+          },
+          "currencyExchange" : {
+            "type" : "object",
+            "properties" : {
+              "srcCcy" : {
+                "type" : "string"
+              },
+              "xchgRate" : {
+                "type" : "number"
+              }
+            }
+          },
+          "creditorName" : {
+            "type" : "string"
+          },
+          "creditorAccount" : {
+            "$ref" : "#/components/schemas/CounterpartyAccount"
+          },
+          "creditorAgent" : {
+            "type" : "string"
+          },
+          "ultimateCreditor" : {
+            "type" : "string"
+          },
+          "debtorName" : {
+            "type" : "string"
+          },
+          "debtorAccount" : {
+            "$ref" : "#/components/schemas/CounterpartyAccount"
+          },
+          "debtorAgent" : {
+            "type" : "string"
+          },
+          "ultimateDebtor" : {
+            "type" : "string"
+          },
+          "transactionType" : {
+            "type" : "string"
+          },
+          "remittanceInformationUnstructured" : {
+            "type" : "string"
+          },
+          "remittanceInformationStructured" : {
+            "type" : "object",
+            "properties" : {
+              "referenceType" : {
+                "type" : "string"
+              },
+              "referenceIssuer" : {
+                "type" : "string"
+              },
+              "reference" : {
+                "type" : "string"
+              }
+            }
+          },
+          "purposeCode" : {
+            "type" : "string"
+          },
+          "bankTransactionCode" : {
+            "type" : "string"
+          },
+          "proprietaryBankTransactionCode" : {
+            "type" : "string"
+          },
+          "additionalInformation" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "executionDateTime", "transactionAmount", "transactionId" ]
+      },
+      "AccountReferenceIban" : {
+        "type" : "object",
+        "description" : "Account Reference in the format of IBAN",
+        "properties" : {
+          "iban" : {
+            "type" : "string",
+            "description" : "This is the IBAN of the account belonging to the id",
+            "example" : "NL69INGB0123456789"
+          },
+          "currency" : {
+            "type" : "string",
+            "description" : "3 Letter ISO Currency Code: ISO 4217 code",
+            "example" : "EUR",
+            "pattern" : "[A-Z]{3,3}"
+          }
+        },
+        "required" : [ "iban" ]
+      },
+      "BalancesResponse" : {
+        "type" : "object",
+        "properties" : {
+          "account" : {
+            "$ref" : "#/components/schemas/AccountReferenceIbanAndPan"
+          },
+          "balances" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/Balance"
+            },
+            "minItems" : 0
+          }
+        },
+        "required" : [ "balances" ]
+      },
+      "CounterpartyAccount" : {
+        "type" : "object",
+        "properties" : {
+          "iban" : {
+            "type" : "string",
+            "description" : "This is the IBAN of the counterparty account. Represents debtor IBAN in case of debtorAccount and creditor IBAN in case of creditorAccount",
+            "example" : "NL69INGB0123456789"
+          },
+          "bban" : {
+            "type" : "string",
+            "description" : "This is the bban of the counterparty account. Represents debtor BBAN in case of debtorAccount and creditor BBAN in case of creditorAccount. This data element is only used for payment accounts which do not have an IBAN.",
+            "example" : "123456789"
+          },
+          "bic" : {
+            "type" : "string",
+            "description" : "The BIC associated to the account.",
+            "example" : "INGBNL2A"
+          }
+        }
+      },
+      "Balance" : {
+        "type" : "object",
+        "properties" : {
+          "balanceType" : {
+            "type" : "string",
+            "enum" : [ "closingAvailable", "closingBooked", "expected", "interimAvailable", "interimBooked", "previouslyClosedBooked" ]
+          },
+          "balanceAmount" : {
+            "$ref" : "#/components/schemas/Amount"
+          },
+          "lastChangeDateTime" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Date and time at which the balance has been determined The date-time is in UTC ISO 8601 Date Time format: YYYY-MM-DDThh:mm:ss.sTZD and is always in UTC timezone. This is made explicit by value Z (for Zulu) being returned as time zone designator.",
+            "example" : 1561972614991
+          },
+          "referenceDate" : {
+            "type" : "string",
+            "format" : "date",
+            "description" : "Date to which the balance is related.",
+            "example" : 1556755200000
+          }
+        },
+        "required" : [ "balanceAmount", "balanceType" ]
+      },
+      "CardTransactionsResponse" : {
+        "type" : "object",
+        "properties" : {
+          "cardAccount" : {
+            "$ref" : "#/components/schemas/AccountReferenceIbanAndPan"
+          },
+          "cardTransactions" : {
+            "$ref" : "#/components/schemas/CardTransactions"
+          }
+        },
+        "required" : [ "cardAccount", "cardTransactions" ]
+      },
+      "AccountReferenceIbanAndPan" : {
+        "type" : "object",
+        "description" : "Reference to an account by either the Primary Account Number (PAN) or the IBAN.",
+        "properties" : {
+          "iban" : {
+            "type" : "string",
+            "description" : "This is the IBAN of the account belonging to the id",
+            "example" : "NL69INGB0123456789"
+          },
+          "maskedPan" : {
+            "type" : "string",
+            "description" : "Masked Primary Account Number",
+            "example" : "1234*****6789"
+          },
+          "currency" : {
+            "type" : "string",
+            "description" : "3 Letter ISO Currency Code: ISO 4217 code",
+            "example" : "EUR",
+            "pattern" : "[A-Z]{3,3}"
+          }
+        }
+      },
+      "CardTransactions" : {
+        "type" : "object",
+        "properties" : {
+          "booked" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/CardTransaction"
+            },
+            "minItems" : 0
+          },
+          "pending" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/CardTransaction"
+            },
+            "minItems" : 0
+          },
+          "_links" : {
+            "$ref" : "#/components/schemas/LinksNext"
+          }
+        },
+        "required" : [ "booked", "pending" ]
+      },
+      "CardTransaction" : {
+        "type" : "object",
+        "properties" : {
+          "cardTransactionId" : {
+            "type" : "string",
+            "description" : "The unique identifier submitted by ING to the transaction",
+            "example" : "trx123456789"
+          },
+          "transactionDate" : {
+            "type" : "string",
+            "format" : "date",
+            "example" : 1511222400000
+          },
+          "bookingDate" : {
+            "type" : "string",
+            "format" : "date",
+            "example" : 1511136000000
+          },
+          "transactionAmount" : {
+            "$ref" : "#/components/schemas/Amount"
+          },
+          "maskedPan" : {
+            "type" : "string",
+            "description" : "Masked PAN",
+            "example" : "1234*****6789"
+          },
+          "transactionDetails" : {
+            "type" : "string",
+            "description" : "Free format transaction details"
+          }
+        },
+        "required" : [ "transactionAmount" ]
+      },
+      "StsEnum" : {
+        "type" : "string",
+        "enum" : [ "BOOK", "PDNG", "INFO" ]
+      },
+      "StsEnumMarker" : {
+        "type" : "object",
+        "properties" : {
+          "status" : {
+            "$ref" : "#/components/schemas/StsEnum"
+          }
+        }
+      },
+      "Camt052Document" : {
+        "type" : "object",
+        "description" : "CAMT.052 XML document"
+      },
+      "Camt053Document" : {
+        "type" : "object",
+        "description" : "CAMT.053 XML document"
+      }
+    },
+    "responses" : {
+      "400BadRequest" : {
+        "description" : "Bad Request",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessages"
+            }
+          }
+        }
+      },
+      "401Unauthorised" : {
+        "description" : "Unauthorized",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessages"
+            }
+          }
+        }
+      },
+      "403Forbidden" : {
+        "description" : "Forbidden",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessages"
+            }
+          }
+        }
+      },
+      "404NotFound" : {
+        "description" : "Not Found or Unauthorised",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessages"
+            }
+          }
+        }
+      },
+      "429ThrottlingError" : {
+        "description" : "Too Many Requests in the same timeframe",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessages"
+            }
+          }
+        }
+      },
+      "500TechnicalError" : {
+        "description" : "Internal Server Error",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessages"
+            }
+          }
+        }
+      },
+      "503ServiceUnavailable" : {
+        "description" : "Service Unavailable - Planned Service Unavailability",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessages"
+            }
+          }
+        }
+      },
+      "400BadRequestJWS" : {
+        "description" : "Bad Request",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          "X-JWS-Signature" : {
+            "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessages"
+            }
+          }
+        }
+      },
+      "401UnauthorisedJWS" : {
+        "description" : "Unauthorized",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          "X-JWS-Signature" : {
+            "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessages"
+            }
+          }
+        }
+      },
+      "403ForbiddenJWS" : {
+        "description" : "Forbidden",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          "X-JWS-Signature" : {
+            "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessages"
+            }
+          }
+        }
+      },
+      "404NotFoundJWS" : {
+        "description" : "Not Found or Unauthorised",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          "X-JWS-Signature" : {
+            "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessages"
+            }
+          }
+        }
+      },
+      "429ThrottlingErrorJWS" : {
+        "description" : "Too Many Requests in the same timeframe",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          "X-JWS-Signature" : {
+            "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessages"
+            }
+          }
+        }
+      },
+      "500TechnicalErrorJWS" : {
+        "description" : "Internal Server Error",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          "X-JWS-Signature" : {
+            "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessages"
+            }
+          }
+        }
+      },
+      "503ServiceUnavailableJWS" : {
+        "description" : "Service Unavailable - Planned Service Unavailability",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          "X-JWS-Signature" : {
+            "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessages"
+            }
+          }
+        }
+      },
+      "400BadRequestJWSWithSubcode" : {
+        "description" : "Bad Request",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          "X-JWS-Signature" : {
+            "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessagesWithSubcode"
+            }
+          }
+        }
+      },
+      "401UnauthorisedJWSWithSubcode" : {
+        "description" : "Unauthorized",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          "X-JWS-Signature" : {
+            "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessagesWithSubcode"
+            }
+          }
+        }
+      },
+      "403ForbiddenJWSWithSubcode" : {
+        "description" : "Forbidden",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          "X-JWS-Signature" : {
+            "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessagesWithSubcode"
+            }
+          }
+        }
+      },
+      "404NotFoundJWSWithSubcode" : {
+        "description" : "Not Found or Unauthorised",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          "X-JWS-Signature" : {
+            "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessagesWithSubcode"
+            }
+          }
+        }
+      },
+      "429ThrottlingErrorJWSWithSubcode" : {
+        "description" : "Too Many Requests in the same timeframe",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          "X-JWS-Signature" : {
+            "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessagesWithSubcode"
+            }
+          }
+        }
+      },
+      "500TechnicalErrorJWSWithSubcode" : {
+        "description" : "Internal Server Error",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          "X-JWS-Signature" : {
+            "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessagesWithSubcode"
+            }
+          }
+        }
+      },
+      "503ServiceUnavailableJWSWithSubcode" : {
+        "description" : "Service Unavailable - Planned Service Unavailability",
+        "headers" : {
+          "X-Request-ID" : {
+            "description" : "ID of the individual request determined by the initiating party",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          "X-JWS-Signature" : {
+            "description" : "JWS signature of the response, used to verify its integrity and authenticity.",
+            "style" : "simple",
+            "explode" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        },
+        "content" : {
+          "application/json" : {
+            "schema" : {
+              "$ref" : "#/components/schemas/TPPMessagesWithSubcode"
+            }
+          }
+        }
+      }
+    },
+    "parameters" : {
+      "AccountIDInPath" : {
+        "name" : "account-id",
+        "in" : "path",
+        "description" : "Account ID represented by an UUID",
+        "required" : true,
+        "style" : "simple",
+        "explode" : false,
+        "schema" : {
+          "type" : "string",
+          "format" : "uuid"
+        }
+      },
+      "RequestIdInHeader" : {
+        "name" : "X-Request-ID",
+        "in" : "header",
+        "description" : "ID of the individual request determined by the initiating party (TPP) as UUID",
+        "required" : true,
+        "style" : "simple",
+        "explode" : false,
+        "schema" : {
+          "type" : "string",
+          "format" : "uuid"
+        }
+      },
+      "AuthorizationBearerInHeader" : {
+        "name" : "Authorization",
+        "in" : "header",
+        "description" : "Bearer Token. Represents Customer Access Token. The process to obtain the Customer Access Access Token can be found under Documentation tab. Refer to Authentication section of the Documentation page.",
+        "required" : true,
+        "style" : "simple",
+        "explode" : false,
+        "schema" : {
+          "type" : "string"
+        }
+      },
+      "SignatureInHeader" : {
+        "name" : "Signature",
+        "in" : "header",
+        "description" : "A signature of the request by the TPP on application level. The process of signing a request is described in 'Signing HTTP Messages' RFC draft version 07 (https://tools.ietf.org/html/draft-cavage-http-signatures-07). The request signature needs to be sent in the 'Signature' HTTP header as described in the RFC. Additional requirements from ING:\n  - The allowed algorithms are RSA-SHA256 and the ecdsa-sha256, ecdsa-sha512, ecdsa-sha384 algorithms are supported for Elliptic Curve Digital Signature\n  - The key size for the used RSA key pair has to be at least 2048 bit\n  - The keyId is the clientId of your application originating from the ING Developer Portal\n  - We require the following headers for every request: \"(request-target) Date Digest X-Request-ID\". The request-target is a combination of the HTTP action verb and the request URI path.",
+        "required" : true,
+        "style" : "simple",
+        "explode" : false,
+        "schema" : {
+          "type" : "string"
+        }
+      },
+      "JwsSignatureInHeader" : {
+        "name" : "X-JWS-Signature",
+        "in" : "header",
+        "description" : "A JWS (JSON Web Signature) must be included in the request sent by the third-party application. This signature ensures the integrity and authenticity of the request. For guidance on generating a JWS, refer to the ING developer documentation (see \"https://developer.ing.com/openbanking/resources/get-started/psd2#getstarted-production-step1\").",
+        "required" : true,
+        "style" : "simple",
+        "explode" : false,
+        "schema" : {
+          "type" : "string"
+        }
+      },
+      "ContentTypeHeader" : {
+        "name" : "Content-Type",
+        "in" : "header",
+        "description" : "Specifies the media type of the request.\nThis header is required for all API operations, including GET requests. The requirement exists for compatibility with the JWS signing implementation used by this API.",
+        "required" : true,
+        "style" : "simple",
+        "explode" : false,
+        "schema" : {
+          "type" : "string"
+        }
+      },
+      "DigestInHeader" : {
+        "name" : "Digest",
+        "in" : "header",
+        "description" : "The \"Digest\" Header header as defined in [RFC3230] contains a Hash of the message body. The only hash algorithms that may be used to calculate the Digest within the context of this specification are SHA-256 and SHA-512 as defined in [RFC5843].",
+        "required" : true,
+        "style" : "simple",
+        "explode" : false,
+        "schema" : {
+          "type" : "string"
+        }
+      },
+      "DateInHeader" : {
+        "name" : "Date",
+        "in" : "header",
+        "description" : "Standard http header element for date and time. HTTP headers are represented as RFC 7231 Full Dates.",
+        "required" : true,
+        "style" : "simple",
+        "explode" : false,
+        "schema" : {
+          "type" : "string",
+          "format" : "date-time"
+        }
+      }
+    },
+    "securitySchemes" : {
+      "ING-Access-Code-Security" : {
+        "type" : "oauth2",
+        "flows" : {
+          "authorizationCode" : {
+            "authorizationUrl" : "https://api.ing.com/oauth2/token",
+            "tokenUrl" : "https://api.ing.com/oauth2/token",
+            "scopes" : {
+              "payment-accounts:balances:view" : "Access balance information",
+              "payment-accounts:transactions:view" : "Access transaction information"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -31,6 +31,19 @@ import com.example.data.model.UserProfile
 import com.example.data.model.VerificationStatus
 import com.example.data.model.generateReferenceCode
 import com.example.data.network.BillingBackendClient
+import com.example.data.network.IngAccountsResponse
+import com.example.data.network.IngBackendSpecStatus
+import com.example.data.network.IngBalancesResponse
+import com.example.data.network.IngCardTransactionsResponse
+import com.example.data.network.IngLedgerEntryPayload
+import com.example.data.network.IngOAuthAuthorizeResponse
+import com.example.data.network.IngOAuthStatus
+import com.example.data.network.IngOpenBankingClient
+import com.example.data.network.IngReconciliationSummary
+import com.example.data.network.IngStatementFormat
+import com.example.data.network.IngStatementMessagesResponse
+import com.example.data.network.IngTransactionsResponse
+import com.example.data.network.IngTransactionsResponseV2
 import com.example.data.network.StripeRedirectResponse
 import com.example.security.AegisDecision
 import com.example.security.AegisSecurityLayer
@@ -62,6 +75,7 @@ class OistarsRepository(
   private val db: FirebaseFirestore,
   private val auth: FirebaseAuth = Firebase.auth,
   private val billingClient: BillingBackendClient? = null,
+  private val ingClient: IngOpenBankingClient? = null,
   private val localCacheDao: LocalCacheDao? = null,
   private val cryptoManager: KeystoreCryptoManager? = null,
   private val appContext: Context? = null,
@@ -74,12 +88,15 @@ class OistarsRepository(
     ),
     auth = Firebase.auth,
     billingClient = BillingBackendClient(),
+    ingClient = IngOpenBankingClient(),
     localCacheDao = OistarsLocalDatabase.getInstance(context.applicationContext).localCacheDao(),
     cryptoManager = KeystoreCryptoManager(),
     appContext = context.applicationContext,
   )
 
   fun isBackendConfigured(): Boolean = billingClient?.isConfigured() == true
+
+  fun isIngProxyConfigured(): Boolean = ingClient?.isBackendProxyConfigured() == true
 
   fun isStripeRedirectConfigured(): Boolean = billingClient?.isStripeRedirectAvailable() == true
 
@@ -313,6 +330,8 @@ class OistarsRepository(
     accentColorKey: AccentColorKey,
     spatialOrder: Long,
     spatialDepthDp: Long,
+    monthlySpendingCapCents: Long? = null,
+    alertThresholdPercent: Long = 80L,
   ): Result<Unit> {
     var docPath = "users/unauthenticated/banking_blocks"
     return try {
@@ -321,13 +340,15 @@ class OistarsRepository(
       require(cleanName.isNotEmpty()) { "Block name is required." }
       require(initialBalanceCents in 0L..100_000_000_00L) { "Initial balance out of range." }
       require(allocatedLimitCents in 0L..100_000_000_00L) { "Allocated limit out of range." }
+      val safeCap = monthlySpendingCapCents?.takeIf { it > 0L }?.coerceAtMost(100_000_000_00L)
+      val safeThreshold = alertThresholdPercent.coerceIn(50L, 100L)
       val safeOrder = spatialOrder.coerceIn(0L, 1000L)
       val safeDepth = spatialDepthDp.coerceIn(0L, 400L)
 
       val docRef = db.collection("users").document(uid).collection("banking_blocks").document()
       docPath = docRef.path
       val payload =
-        mapOf(
+        mutableMapOf<String, Any?>(
           "blockName" to cleanName,
           "blockType" to blockType.name,
           "balanceCents" to initialBalanceCents,
@@ -337,10 +358,14 @@ class OistarsRepository(
           "spatialOrder" to safeOrder,
           "spatialDepthDp" to safeDepth,
           "status" to BlockStatus.ACTIVE.name,
+          "alertThresholdPercent" to safeThreshold,
           "createdAt" to FieldValue.serverTimestamp(),
           "updatedAt" to FieldValue.serverTimestamp(),
         )
-      docRef.set(payload).await()
+      if (safeCap != null) {
+        payload["monthlySpendingCapCents"] = safeCap
+      }
+      docRef.set(payload.filterValues { it != null }).await()
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -360,6 +385,8 @@ class OistarsRepository(
     spatialOrder: Long,
     spatialDepthDp: Long,
     status: BlockStatus,
+    monthlySpendingCapCents: Long? = null,
+    alertThresholdPercent: Long = 80L,
   ): Result<Unit> {
     var docPath = "users/unauthenticated/banking_blocks/$blockId"
     return try {
@@ -368,11 +395,13 @@ class OistarsRepository(
       val cleanName = blockName.trim().take(60)
       require(cleanName.isNotEmpty()) { "Block name is required." }
       require(allocatedLimitCents in 0L..100_000_000_00L) { "Allocated limit out of range." }
+      val safeCap = monthlySpendingCapCents?.takeIf { it > 0L }?.coerceAtMost(100_000_000_00L)
+      val safeThreshold = alertThresholdPercent.coerceIn(50L, 100L)
 
       val docRef = db.collection("users").document(uid).collection("banking_blocks").document(blockId)
       docPath = docRef.path
       docRef.update(
-        mapOf(
+        mapOf<String, Any?>(
           "blockName" to cleanName,
           "blockType" to blockType.name,
           "allocatedLimitCents" to allocatedLimitCents,
@@ -381,6 +410,8 @@ class OistarsRepository(
           "spatialOrder" to spatialOrder.coerceIn(0L, 1000L),
           "spatialDepthDp" to spatialDepthDp.coerceIn(0L, 400L),
           "status" to status.name,
+          "monthlySpendingCapCents" to safeCap,
+          "alertThresholdPercent" to safeThreshold,
           "updatedAt" to FieldValue.serverTimestamp(),
         ),
       ).await()
@@ -1858,6 +1889,179 @@ class OistarsRepository(
       IbanVaultStore.saveIbanDetails(ctx, uid, destinationId, details, crypto)
     } else {
       IbanVaultStore.saveIbanDetails(ctx, uid, destinationId, details)
+    }
+  }
+
+  // --- ING Real-time Account Reporting API v8.1.1 ---
+
+  suspend fun fetchIngSpecStatus(): Result<IngBackendSpecStatus> {
+    val client = ingClient ?: return Result.failure(IllegalStateException("ING Open Banking client unavailable."))
+    return client.fetchSpecStatus()
+  }
+
+  suspend fun listIngAccounts(): Result<IngAccountsResponse> {
+    val client = ingClient ?: return Result.failure(IllegalStateException("ING Open Banking client unavailable."))
+    return client.listAccounts()
+  }
+
+  suspend fun fetchIngBalances(
+    accountId: String,
+    currency: String? = null,
+  ): Result<IngBalancesResponse> {
+    val client = ingClient ?: return Result.failure(IllegalStateException("ING Open Banking client unavailable."))
+    return client.getAccountBalances(accountId = accountId, currency = currency)
+  }
+
+  suspend fun fetchIngTransactionsStandard(
+    accountId: String,
+    fromDateTime: String? = null,
+    toDateTime: String? = null,
+    currency: String? = null,
+  ): Result<IngTransactionsResponse> {
+    val client = ingClient ?: return Result.failure(IllegalStateException("ING Open Banking client unavailable."))
+    return client.getTransactionsStandard(
+      accountId = accountId,
+      fromDateTime = fromDateTime,
+      toDateTime = toDateTime,
+      currency = currency,
+      limit = 50,
+    )
+  }
+
+  suspend fun fetchIngTransactionsExtended(
+    accountId: String,
+    fromDateTime: String? = null,
+    toDateTime: String? = null,
+    currency: String? = null,
+  ): Result<IngTransactionsResponseV2> {
+    val client = ingClient ?: return Result.failure(IllegalStateException("ING Open Banking client unavailable."))
+    return client.getTransactionsExtended(
+      accountId = accountId,
+      fromDateTime = fromDateTime,
+      toDateTime = toDateTime,
+      currency = currency,
+      limit = 50,
+    )
+  }
+
+  suspend fun fetchIngCardTransactions(
+    accountId: String,
+    fromDateTime: String? = null,
+    toDateTime: String? = null,
+  ): Result<IngCardTransactionsResponse> {
+    val client = ingClient ?: return Result.failure(IllegalStateException("ING Open Banking client unavailable."))
+    return client.getCardTransactions(
+      accountId = accountId,
+      fromDateTime = fromDateTime,
+      toDateTime = toDateTime,
+      limit = 50,
+    )
+  }
+
+  suspend fun fetchIngStatementMessages(
+    accountId: String,
+    format: IngStatementFormat,
+    bookDate: String,
+  ): Result<IngStatementMessagesResponse> {
+    val client = ingClient ?: return Result.failure(IllegalStateException("ING Open Banking client unavailable."))
+    return client.getStatementMessages(
+      accountId = accountId,
+      format = format,
+      bookDate = bookDate,
+    )
+  }
+
+  suspend fun fetchIngOAuthStatus(): Result<IngOAuthStatus> {
+    val client = ingClient ?: return Result.failure(IllegalStateException("ING Open Banking client unavailable."))
+    return client.fetchOAuthStatus()
+  }
+
+  suspend fun startIngOAuthAuthorize(redirectUri: String? = null): Result<IngOAuthAuthorizeResponse> {
+    val client = ingClient ?: return Result.failure(IllegalStateException("ING Open Banking client unavailable."))
+    return client.startOAuthAuthorize(redirectUri = redirectUri)
+  }
+
+  suspend fun exchangeIngOAuthCode(
+    code: String,
+    state: String,
+    redirectUri: String? = null,
+  ): Result<IngOAuthStatus> {
+    val client = ingClient ?: return Result.failure(IllegalStateException("ING Open Banking client unavailable."))
+    return client.exchangeOAuthCode(code = code, state = state, redirectUri = redirectUri)
+  }
+
+  suspend fun refreshIngOAuthToken(): Result<IngOAuthStatus> {
+    val client = ingClient ?: return Result.failure(IllegalStateException("ING Open Banking client unavailable."))
+    return client.refreshOAuthToken()
+  }
+
+  suspend fun disconnectIngOAuth(): Result<IngOAuthStatus> {
+    val client = ingClient ?: return Result.failure(IllegalStateException("ING Open Banking client unavailable."))
+    return client.disconnectOAuth()
+  }
+
+  suspend fun reconcileIngAccount(
+    accountId: String,
+    currency: String? = null,
+    ledgerTransactions: List<BankTransaction> = emptyList(),
+  ): Result<IngReconciliationSummary> {
+    val client = ingClient ?: return Result.failure(IllegalStateException("ING Open Banking client unavailable."))
+    val entries = ledgerTransactions
+      .filter { it.statusEnum != TransactionStatus.CANCELLED }
+      .take(500)
+      .map { tx ->
+        IngLedgerEntryPayload(
+          id = tx.id,
+          referenceCode = tx.referenceCode,
+          remotePayoutId = tx.remotePayoutId,
+          amountCents = tx.amountCents,
+          txType = tx.txType,
+          currency = tx.currency,
+        )
+      }
+    return client.reconcileAccount(
+      accountId = accountId,
+      currency = currency,
+      ledgerEntries = entries,
+    )
+  }
+
+  suspend fun importIngTransactionsToLedger(items: List<BankTransaction>): Result<Int> {
+    if (items.isEmpty()) return Result.success(0)
+    var lastPath = "users/unauthenticated/transactions"
+    return try {
+      val uid = requireUserId()
+      val txCollection = db.collection("users").document(uid).collection("transactions")
+      var imported = 0
+      items.forEach { tx ->
+        val safeDocId = tx.id.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(60)
+        val docRef = txCollection.document(safeDocId)
+        lastPath = docRef.path
+        val existing = docRef.get().await()
+        if (!existing.exists()) {
+          val data = hashMapOf<String, Any?>(
+            "title" to tx.title.take(80),
+            "txType" to tx.txType,
+            "amountCents" to tx.amountCents.coerceAtLeast(1L),
+            "currency" to tx.currency,
+            "category" to tx.category.take(32),
+            "referenceCode" to tx.referenceCode.take(24),
+            "destinationLabel" to tx.destinationLabel?.take(60),
+            "sourceBlockName" to tx.sourceBlockName?.take(48),
+            "note" to tx.note?.take(160),
+            "status" to tx.status,
+            "createdAt" to (tx.createdAt ?: FieldValue.serverTimestamp()),
+          )
+          docRef.set(data.filterValues { it != null }).await()
+          imported++
+        }
+      }
+      Result.success(imported)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, lastPath)
+      Result.failure(e)
     }
   }
 

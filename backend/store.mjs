@@ -13,12 +13,16 @@ export function createInMemoryBillingStore({ defaultDailyLimitCents = 5_000_000 
   const payouts = new Map();
   const idempotencyRecords = new Map();
   const auditLogs = [];
+  const oauthStates = new Map();
+  const ingTokens = new Map();
 
   function utcDayKey(ts = Date.now()) {
     return new Date(ts).toISOString().slice(0, 10);
   }
 
   return {
+    adapterName: "memory",
+
     async getUserDailyLimitCents(uid) {
       return userProfiles.get(uid)?.dailyPayoutLimitCents ?? defaultDailyLimitCents;
     },
@@ -136,6 +140,50 @@ export function createInMemoryBillingStore({ defaultDailyLimitCents = 5_000_000 
 
     getAuditLogsForUser(uid) {
       return auditLogs.filter((entry) => entry.uid === uid);
+    },
+
+    async saveOAuthState(uid, state, metadata = {}) {
+      const record = {
+        uid,
+        state,
+        redirectUri: metadata.redirectUri || "",
+        scope: metadata.scope || "",
+        expiresAtMs: metadata.expiresAtMs || Date.now() + 10 * 60_000,
+        createdAtMs: Date.now(),
+      };
+      oauthStates.set(state, record);
+      return record;
+    },
+
+    async consumeOAuthState(uid, state) {
+      if (!state || typeof state !== "string") return null;
+      const existing = oauthStates.get(state);
+      if (!existing || existing.uid !== uid) return null;
+      oauthStates.delete(state);
+      if (existing.expiresAtMs < Date.now()) return null;
+      return existing;
+    },
+
+    async getIngTokenSet(uid) {
+      return ingTokens.get(uid) || null;
+    },
+
+    async saveIngTokenSet(uid, tokenSet) {
+      const record = {
+        uid,
+        accessToken: tokenSet.accessToken,
+        refreshToken: tokenSet.refreshToken || null,
+        tokenType: tokenSet.tokenType || "Bearer",
+        scope: tokenSet.scope || "",
+        expiresAtMs: Number(tokenSet.expiresAtMs || 0),
+        updatedAtMs: Date.now(),
+      };
+      ingTokens.set(uid, record);
+      return record;
+    },
+
+    async deleteIngTokenSet(uid) {
+      ingTokens.delete(uid);
     },
   };
 }

@@ -63,6 +63,8 @@ service cloud.firestore {
              data.spatialOrder is int && data.spatialOrder >= 0 && data.spatialOrder <= 1000 &&
              data.spatialDepthDp is int && data.spatialDepthDp >= 0 && data.spatialDepthDp <= 400 &&
              data.status is string && data.status in ['ACTIVE', 'LOCKED', 'ARCHIVED'] &&
+             (!('monthlySpendingCapCents' in data) || data.monthlySpendingCapCents == null || (data.monthlySpendingCapCents is int && data.monthlySpendingCapCents > 0 && data.monthlySpendingCapCents <= 100000000000)) &&
+             (!('alertThresholdPercent' in data) || (data.alertThresholdPercent is int && data.alertThresholdPercent >= 50 && data.alertThresholdPercent <= 100)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -193,7 +195,8 @@ service cloud.firestore {
                          incoming().keys().hasOnly([
                            'blockName', 'blockType', 'balanceCents', 'allocatedLimitCents',
                            'currency', 'accentColorKey', 'spatialOrder', 'spatialDepthDp',
-                           'status', 'createdAt', 'updatedAt'
+                           'status', 'monthlySpendingCapCents', 'alertThresholdPercent',
+                           'createdAt', 'updatedAt'
                          ]) &&
                          isValidBankingBlock(incoming());
 
@@ -202,10 +205,11 @@ service cloud.firestore {
                          isValidBankingBlock(incoming()) &&
                          incoming().createdAt == existing().createdAt &&
                          (
-                           // Action: Edit Block Configuration / Spatial Layout
+                           // Action: Edit Block Configuration / Spatial Layout / Monthly Cap
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'blockName', 'blockType', 'allocatedLimitCents', 'currency',
-                             'accentColorKey', 'spatialOrder', 'spatialDepthDp', 'status', 'updatedAt'
+                             'accentColorKey', 'spatialOrder', 'spatialDepthDp', 'status',
+                             'monthlySpendingCapCents', 'alertThresholdPercent', 'updatedAt'
                            ]) ||
                            // Action: Adjust Block Balance (Deposit / Payout / Transfer)
                            incoming().diff(existing()).affectedKeys().hasOnly([
@@ -364,6 +368,15 @@ service cloud.firestore {
       match /private_billing/{docId} {
         allow read, write: if false;
       }
+    }
+
+    // Server-Only Payout Lookup Index & ING OAuth2 CSRF State Store
+    match /private_payout_index/{payoutId} {
+      allow read, write: if false;
+    }
+
+    match /private_ing_oauth_states/{stateId} {
+      allow read, write: if false;
     }
   }
 }

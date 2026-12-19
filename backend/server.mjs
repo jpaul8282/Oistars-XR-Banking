@@ -1,7 +1,10 @@
+import crypto from "node:crypto";
 import http from "node:http";
 import { pathToFileURL } from "node:url";
 import { AegisGuardError, createAegisBackendGuard } from "./aegisGuard.mjs";
-import { AuthError, createFirebaseTokenVerifier } from "./authVerifier.mjs";
+import { createFirebaseTokenVerifier, AuthError } from "./authVerifier.mjs";
+import { createFirestoreBillingStore } from "./firestoreStore.mjs";
+import { createIngOpenBankingClient, IngGatewayError } from "./ingClient.mjs";
 import { createInMemoryBillingStore } from "./store.mjs";
 import { createStripeClient, StripeGatewayError, validateStripeHostedUrl } from "./stripeClient.mjs";
 
@@ -149,6 +152,7 @@ export function createBillingApp({
   verifyIdToken,
   stripeClient,
   store,
+  ingClient = createIngOpenBankingClient(),
   aegisGuard = createAegisBackendGuard(),
   publishableKey = "",
   defaultConnectedAccountId = null,
@@ -712,8 +716,263 @@ export function createBillingApp({
         );
       }
 
+      // --- ING Real-time Account Reporting API v8.1.1 proxy & OAuth2 routes ---
+      const ingCtx = { uid, store };
+
+      if (method === "GET" && pathname === "/api/v1/ing/spec") {
+        aegisGuard.inspectRequest({ uid, action: "ING_READ_SPEC" });
+        const oauthStatus = await ingClient.getOAuthStatus(ingCtx);
+        return jsonResponse(
+          res,
+          200,
+          {
+            ...ingClient.getSpecStatus(),
+            storeAdapter: store.adapterName || "custom",
+            oauthConnected: oauthStatus.connected,
+          },
+          corsHeaders,
+        );
+      }
+
+      if (method === "GET" && pathname === "/api/v1/ing/oauth/status") {
+        aegisGuard.inspectRequest({ uid, action: "ING_OAUTH_STATUS" });
+        const status = await ingClient.getOAuthStatus(ingCtx);
+        return jsonResponse(res, 200, status, corsHeaders);
+      }
+
+      if (method === "POST" && pathname === "/api/v1/ing/oauth/authorize") {
+        const body = parseJsonBody(await readRequestBody(req));
+        aegisGuard.inspectRequest({ uid, action: "ING_OAUTH_AUTHORIZE", body });
+        const state = crypto.randomBytes(24).toString("base64url");
+        const redirectUri = typeof body.redirectUri === "string" ? body.redirectUri.trim() : undefined;
+        const scope = typeof body.scope === "string" ? body.scope.trim() : undefined;
+        const authPayload = ingClient.buildAuthorizationUrl({ state, redirectUri, scope });
+        const expiresAtMs = Date.now() + 10 * 60_000;
+        if (typeof store.saveOAuthState === "function") {
+          await store.saveOAuthState(uid, state, {
+            redirectUri: authPayload.redirectUri,
+            scope: authPayload.scopes.join(" "),
+            expiresAtMs,
+          });
+        }
+        await store.appendAuditLog({
+          uid,
+          action: "ING_OAUTH_AUTHORIZE_INITIATED",
+          resourceType: "ing_oauth",
+          resourceId: uid,
+          status: "initiated",
+          metadata: { redirectUri: authPayload.redirectUri, scopes: authPayload.scopes },
+        });
+        return jsonResponse(res, 200, { ...authPayload, expiresAtMs }, corsHeaders);
+      }
+
+      if (method === "POST" && pathname === "/api/v1/ing/oauth/exchange") {
+        const body = parseJsonBody(await readRequestBody(req));
+        aegisGuard.inspectRequest({ uid, action: "ING_OAUTH_EXCHANGE", body });
+        const code = typeof body.code === "string" ? body.code.trim() : "";
+        const state = typeof body.state === "string" ? body.state.trim() : "";
+        if (!code || !state) {
+          throw new HttpRequestError("Both code and state are required.", 400);
+        }
+        let stateRecord = null;
+        if (typeof store.consumeOAuthState === "function") {
+          stateRecord = await store.consumeOAuthState(uid, state);
+          if (!stateRecord) {
+            throw new HttpRequestError("Invalid or expired OAuth2 state token.", 403);
+          }
+        }
+        const redirectUri =
+          (typeof body.redirectUri === "string" && body.redirectUri.trim()) ||
+          stateRecord?.redirectUri ||
+          undefined;
+        const tokenSet = await ingClient.exchangeAuthorizationCode({ code, redirectUri });
+        if (typeof store.saveIngTokenSet === "function") {
+          await store.saveIngTokenSet(uid, tokenSet);
+        }
+        await store.appendAuditLog({
+          uid,
+          action: "ING_OAUTH_CONNECTED",
+          resourceType: "ing_oauth",
+          resourceId: uid,
+          status: "connected",
+          metadata: { scope: tokenSet.scope, hasRefreshToken: Boolean(tokenSet.refreshToken) },
+        });
+        return jsonResponse(res, 200, ingClient.sanitizeOAuthStatus(tokenSet), corsHeaders);
+      }
+
+      if (method === "POST" && pathname === "/api/v1/ing/oauth/refresh") {
+        aegisGuard.inspectRequest({ uid, action: "ING_OAUTH_REFRESH" });
+        const existing =
+          typeof store.getIngTokenSet === "function" ? await store.getIngTokenSet(uid) : null;
+        if (!existing?.refreshToken) {
+          throw new HttpRequestError("No ING refresh token stored for this account.", 404);
+        }
+        const refreshed = await ingClient.refreshAccessToken({ refreshToken: existing.refreshToken });
+        if (typeof store.saveIngTokenSet === "function") {
+          await store.saveIngTokenSet(uid, refreshed);
+        }
+        await store.appendAuditLog({
+          uid,
+          action: "ING_OAUTH_TOKEN_REFRESHED",
+          resourceType: "ing_oauth",
+          resourceId: uid,
+          status: "refreshed",
+        });
+        return jsonResponse(res, 200, ingClient.sanitizeOAuthStatus(refreshed), corsHeaders);
+      }
+
+      if (method === "POST" && pathname === "/api/v1/ing/oauth/disconnect") {
+        aegisGuard.inspectRequest({ uid, action: "ING_OAUTH_DISCONNECT" });
+        if (typeof store.deleteIngTokenSet === "function") {
+          await store.deleteIngTokenSet(uid);
+        }
+        await store.appendAuditLog({
+          uid,
+          action: "ING_OAUTH_DISCONNECTED",
+          resourceType: "ing_oauth",
+          resourceId: uid,
+          status: "disconnected",
+        });
+        return jsonResponse(res, 200, await ingClient.getOAuthStatus(ingCtx), corsHeaders);
+      }
+
+      if (method === "POST" && pathname === "/api/v1/ing/reconcile") {
+        const body = parseJsonBody(await readRequestBody(req, 128 * 1024));
+        aegisGuard.inspectRequest({ uid, action: "ING_RECONCILE", body });
+        const rawEntries = Array.isArray(body.ledgerEntries) ? body.ledgerEntries.slice(0, 500) : [];
+        const sanitizedEntries = rawEntries
+          .filter((e) => e && typeof e === "object")
+          .map((e) => ({
+            id: typeof e.id === "string" ? e.id.slice(0, 128) : "",
+            referenceCode: typeof e.referenceCode === "string" ? e.referenceCode.slice(0, 64) : "",
+            remotePayoutId: typeof e.remotePayoutId === "string" ? e.remotePayoutId.slice(0, 128) : "",
+            amountCents: Number.isFinite(Number(e.amountCents)) ? Math.trunc(Number(e.amountCents)) : 0,
+            txType: typeof e.txType === "string" ? e.txType.slice(0, 32) : "PAYOUT",
+            currency: typeof e.currency === "string" ? e.currency.slice(0, 3).toUpperCase() : "EUR",
+          }));
+        const summary = await ingClient.reconcileAccount({
+          ...ingCtx,
+          accountId: typeof body.accountId === "string" ? body.accountId : "",
+          currency: typeof body.currency === "string" ? body.currency : undefined,
+          fromDateTime: typeof body.fromDateTime === "string" ? body.fromDateTime : undefined,
+          toDateTime: typeof body.toDateTime === "string" ? body.toDateTime : undefined,
+          ledgerEntries: sanitizedEntries,
+        });
+        await store.appendAuditLog({
+          uid,
+          action: "ING_ACCOUNT_RECONCILED",
+          resourceType: "ing_account",
+          resourceId: summary.accountId,
+          status: summary.discrepancyCents === 0 ? "balanced" : "discrepancy",
+          metadata: {
+            matchedCount: summary.matchedCount,
+            unmatchedIngCount: summary.unmatchedIngCount,
+            discrepancyCents: summary.discrepancyCents,
+          },
+        });
+        return jsonResponse(res, 200, summary, corsHeaders);
+      }
+
+      if (method === "GET" && pathname === "/api/v1/ing/accounts") {
+        aegisGuard.inspectRequest({ uid, action: "ING_LIST_ACCOUNTS" });
+        const result = await ingClient.listAccounts(ingCtx);
+        return jsonResponse(res, result.status, result.body, { ...corsHeaders, ...result.headers });
+      }
+
+      const ingBalancesMatch = pathname.match(/^\/api\/v1\/ing\/accounts\/([^/]+)\/balances$/);
+      if (method === "GET" && ingBalancesMatch) {
+        aegisGuard.inspectRequest({ uid, action: "ING_READ_BALANCES" });
+        const result = await ingClient.getAccountBalances(
+          ingBalancesMatch[1],
+          {
+            balanceTypes: url.searchParams.get("balanceTypes") || undefined,
+            currency: url.searchParams.get("currency") || undefined,
+          },
+          ingCtx,
+        );
+        return jsonResponse(res, result.status, result.body, { ...corsHeaders, ...result.headers });
+      }
+
+      const ingTxStdMatch = pathname.match(/^\/api\/v1\/ing\/accounts\/([^/]+)\/transactions\/standard$/);
+      if (method === "GET" && ingTxStdMatch) {
+        aegisGuard.inspectRequest({ uid, action: "ING_READ_TRANSACTIONS" });
+        const result = await ingClient.getTransactionsStandard(
+          ingTxStdMatch[1],
+          {
+            fromDateTime: url.searchParams.get("fromDateTime") || undefined,
+            toDateTime: url.searchParams.get("toDateTime") || undefined,
+            currency: url.searchParams.get("currency") || undefined,
+            limit: url.searchParams.get("limit") || undefined,
+            next: url.searchParams.get("next") || undefined,
+          },
+          ingCtx,
+        );
+        return jsonResponse(res, result.status, result.body, { ...corsHeaders, ...result.headers });
+      }
+
+      const ingTxExtMatch = pathname.match(/^\/api\/v1\/ing\/accounts\/([^/]+)\/transactions\/extended$/);
+      if (method === "GET" && ingTxExtMatch) {
+        aegisGuard.inspectRequest({ uid, action: "ING_READ_TRANSACTIONS" });
+        const result = await ingClient.getTransactionsExtended(
+          ingTxExtMatch[1],
+          {
+            fromDateTime: url.searchParams.get("fromDateTime") || undefined,
+            toDateTime: url.searchParams.get("toDateTime") || undefined,
+            currency: url.searchParams.get("currency") || undefined,
+            limit: url.searchParams.get("limit") || undefined,
+            next: url.searchParams.get("next") || undefined,
+          },
+          ingCtx,
+        );
+        return jsonResponse(res, result.status, result.body, { ...corsHeaders, ...result.headers });
+      }
+
+      const ingCardTxMatch = pathname.match(/^\/api\/v1\/ing\/card-accounts\/([^/]+)\/transactions$/);
+      if (method === "GET" && ingCardTxMatch) {
+        aegisGuard.inspectRequest({ uid, action: "ING_READ_CARD_TRANSACTIONS" });
+        const result = await ingClient.getCardTransactions(
+          ingCardTxMatch[1],
+          {
+            fromDateTime: url.searchParams.get("fromDateTime") || undefined,
+            toDateTime: url.searchParams.get("toDateTime") || undefined,
+            limit: url.searchParams.get("limit") || undefined,
+            next: url.searchParams.get("next") || undefined,
+          },
+          ingCtx,
+        );
+        return jsonResponse(res, result.status, result.body, { ...corsHeaders, ...result.headers });
+      }
+
+      const ingCamtMatch = pathname.match(/^\/api\/v1\/ing\/accounts\/([^/]+)\/statement-messages\/(camt052|camt053)$/);
+      if (method === "GET" && ingCamtMatch) {
+        aegisGuard.inspectRequest({ uid, action: "ING_READ_STATEMENTS" });
+        const result = await ingClient.getStatementMessages(
+          ingCamtMatch[1],
+          ingCamtMatch[2],
+          {
+            bookDate: url.searchParams.get("bookDate") || "",
+            fromDateTime: url.searchParams.get("fromDateTime") || undefined,
+            toDateTime: url.searchParams.get("toDateTime") || undefined,
+            currency: url.searchParams.get("currency") || undefined,
+            limit: url.searchParams.get("limit") || undefined,
+            next: url.searchParams.get("next") || undefined,
+          },
+          ingCtx,
+        );
+        if (result.status === 204) {
+          res.writeHead(204, { "Cache-Control": "no-store", ...corsHeaders, ...result.headers });
+          res.end();
+          return;
+        }
+        return jsonResponse(res, result.status, result.body, { ...corsHeaders, ...result.headers });
+      }
+
       return jsonResponse(res, 404, { error: "Endpoint not found." }, corsHeaders);
     } catch (err) {
+      if (err instanceof IngGatewayError) {
+        const body = err.tppMessages ? err.tppMessages : { error: err.message };
+        return jsonResponse(res, err.statusCode, body, { ...corsHeaders, ...err.headers });
+      }
       if (
         err instanceof AuthError ||
         err instanceof HttpRequestError ||
@@ -742,13 +1001,31 @@ function startServerFromEnv() {
   const allowedOrigin = process.env.ALLOWED_ORIGIN || "";
   const stripeBackedUrl = process.env.STRIPE_BACKED_URL || process.env.PUBLIC_APP_URL || "";
 
+  const useFirestoreStore =
+    String(process.env.STORE_ADAPTER || "").toLowerCase() === "firestore" ||
+    String(process.env.USE_FIRESTORE_STORE || "").toLowerCase() === "true";
+  const databaseId = process.env.FIRESTORE_DATABASE_ID || "(default)";
+
+  const ingClient = createIngOpenBankingClient({
+    baseUrl: process.env.ING_API_BASE_URL || undefined,
+    oauthAuthorizeUrl: process.env.ING_OAUTH_AUTHORIZE_URL || undefined,
+    oauthTokenUrl: process.env.ING_OAUTH_TOKEN_URL || undefined,
+    oauthRedirectUri: process.env.ING_OAUTH_REDIRECT_URI || "",
+    clientId: process.env.ING_CLIENT_ID || "",
+    clientSecret: process.env.ING_CLIENT_SECRET || "",
+    accessToken: process.env.ING_ACCESS_TOKEN || "",
+    jwsSigningPrivateKeyPem: (process.env.ING_JWS_SIGNING_PRIVATE_KEY_PEM || "").replace(/\\n/g, "\n"),
+  });
   const verifyIdToken = createFirebaseTokenVerifier({ projectId });
   const stripeClient = createStripeClient({ secretKey, webhookSecret });
-  const store = createInMemoryBillingStore({ defaultDailyLimitCents });
+  const store = useFirestoreStore
+    ? createFirestoreBillingStore({ projectId, databaseId, defaultDailyLimitCents })
+    : createInMemoryBillingStore({ defaultDailyLimitCents });
   const handler = createBillingApp({
     verifyIdToken,
     stripeClient,
     store,
+    ingClient,
     publishableKey,
     defaultConnectedAccountId,
     stripeBackedUrl,
@@ -758,7 +1035,9 @@ function startServerFromEnv() {
 
   const server = http.createServer(handler);
   server.listen(port, () => {
-    console.log(`Oistars XR billing backend listening on port ${port}`);
+    console.log(
+      `Oistars XR billing backend listening on port ${port} (store=${store.adapterName})`,
+    );
   });
   return server;
 }

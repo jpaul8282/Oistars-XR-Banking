@@ -77,6 +77,8 @@ import com.example.data.model.PayoutDestination
 import com.example.data.model.ScheduledTransfer
 import com.example.data.model.SensitiveInputValidator
 import com.example.data.model.VerificationStatus
+import com.example.data.network.IngStatementFormat
+import com.example.ui.state.IngReportingUiState
 import com.example.ui.state.UiState
 
 enum class PayoutWorkspaceTab(val label: String) {
@@ -84,6 +86,7 @@ enum class PayoutWorkspaceTab(val label: String) {
   BENEFICIARIES("Beneficiaries"),
   APPROVALS("Approvals"),
   SCHEDULES("Schedules"),
+  ING_REPORTING("ING API"),
 }
 
 data class StripeOnboardingProfile(
@@ -130,6 +133,18 @@ fun PayoutDestinationsScreen(
   onToggleScheduleStatus: (ScheduledTransfer) -> Unit = {},
   onRunScheduleNow: (ScheduledTransfer) -> Unit = {},
   onDeleteSchedule: (ScheduledTransfer) -> Unit = {},
+  ingReportingState: IngReportingUiState = IngReportingUiState(),
+  onSyncIngAccounts: () -> Unit = {},
+  onSelectIngAccount: (String) -> Unit = {},
+  onLoadIngBalancesAndTx: (String) -> Unit = {},
+  onLoadIngCardTransactions: (String) -> Unit = {},
+  onLoadIngStatement: (IngStatementFormat, String, String) -> Unit = { _, _, _ -> },
+  onImportIngTransactions: () -> Unit = {},
+  onConnectIngOAuth: () -> Unit = {},
+  onCompleteIngOAuthExchange: (code: String, state: String) -> Unit = { _, _ -> },
+  onRefreshIngOAuth: () -> Unit = {},
+  onDisconnectIngOAuth: () -> Unit = {},
+  onReconcileIngAccount: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   when (destinationsState) {
@@ -174,6 +189,7 @@ fun PayoutDestinationsScreen(
                 PayoutWorkspaceTab.BENEFICIARIES -> beneficiaries.size
                 PayoutWorkspaceTab.APPROVALS -> pendingPayouts.size
                 PayoutWorkspaceTab.SCHEDULES -> schedules.size
+                PayoutWorkspaceTab.ING_REPORTING -> ingReportingState.accounts.size
               }
               val label = if (count > 0) "${tab.label} ($count)" else tab.label
               FilterChip(
@@ -224,6 +240,27 @@ fun PayoutDestinationsScreen(
               onToggleStatus = onToggleScheduleStatus,
               onRunNow = onRunScheduleNow,
               onDelete = onDeleteSchedule,
+            )
+          }
+          return@LazyColumn
+        }
+
+        if (activeTab == PayoutWorkspaceTab.ING_REPORTING) {
+          item {
+            IngReportingPanel(
+              state = ingReportingState,
+              defaultCurrency = defaultCurrency,
+              onSyncAccounts = onSyncIngAccounts,
+              onSelectAccount = onSelectIngAccount,
+              onLoadBalancesAndTx = onLoadIngBalancesAndTx,
+              onLoadCardTransactions = onLoadIngCardTransactions,
+              onLoadStatement = onLoadIngStatement,
+              onImportTransactions = onImportIngTransactions,
+              onConnectOAuth = onConnectIngOAuth,
+              onCompleteOAuthExchange = onCompleteIngOAuthExchange,
+              onRefreshOAuth = onRefreshIngOAuth,
+              onDisconnectOAuth = onDisconnectIngOAuth,
+              onReconcileAccount = onReconcileIngAccount,
             )
           }
           return@LazyColumn

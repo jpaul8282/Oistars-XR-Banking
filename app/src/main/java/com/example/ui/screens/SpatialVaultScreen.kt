@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -69,16 +70,23 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.BankTransaction
 import com.example.data.model.BankingBlock
+import com.example.data.model.BlockSpendingHealth
 import com.example.data.model.BlockStatus
 import com.example.data.model.CurrencyCode
 import com.example.data.model.PayoutDestination
+import com.example.data.model.SpendingCapStatus
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.model.UserProfile
+import com.example.data.model.computeBlockSpendingHealth
 import com.example.data.model.formatCents
+import com.example.data.network.FxRatesSnapshot
+import com.example.data.network.IngAccount
+import com.example.data.network.IngBalance
 import com.example.security.AegisPosture
 import com.example.security.AegisPostureLevel
 import com.example.ui.state.UiState
+import com.example.ui.theme.VaultGold
 import com.example.ui.xr.SpatialCockpit3DView
 
 @Composable
@@ -100,6 +108,15 @@ fun SpatialVaultScreen(
   onOpenPayoutRails: () -> Unit = {},
   onOpenScheduleDialog: () -> Unit = {},
   onInitializeStarterVault: () -> Unit,
+  ingAccounts: List<IngAccount> = emptyList(),
+  ingBalances: List<IngBalance> = emptyList(),
+  selectedIngAccountId: String? = null,
+  onOpenApprovals: () -> Unit = onOpenPayoutRails,
+  onOpenIngReporting: () -> Unit = onOpenPayoutRails,
+  fxRatesSnapshot: FxRatesSnapshot? = null,
+  isLoadingFxRates: Boolean = false,
+  fxErrorMessage: String? = null,
+  onRefreshFxRates: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val currency = profile?.currencyEnum ?: CurrencyCode.USD
@@ -148,10 +165,22 @@ fun SpatialVaultScreen(
             it.statusEnum != TransactionStatus.CANCELLED
         }
         .sumOf { it.amountCents }
+      val pendingPayouts = transactions.filter {
+        it.txTypeEnum == TransactionType.PAYOUT && it.statusEnum == TransactionStatus.PENDING
+      }
       val pendingCount = transactions.count { it.statusEnum == TransactionStatus.PENDING }
+      val pendingApprovalTotalCents = pendingPayouts.sumOf { it.amountCents }
+      val blockSpendingHealthMap = blocks.associate { block ->
+        block.id to computeBlockSpendingHealth(block, transactions)
+      }
+      val capAlertBlocks = blockSpendingHealthMap.values.filter {
+        it.status == SpendingCapStatus.WARNING || it.status == SpendingCapStatus.EXCEEDED
+      }
 
       LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+          .fillMaxSize()
+          .testTag("spatial_vault_list"),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
@@ -319,6 +348,53 @@ fun SpatialVaultScreen(
           }
         }
 
+        // Monthly Spending Cap Alerts Banner
+        if (capAlertBlocks.isNotEmpty()) {
+          item {
+            val hasExceeded = capAlertBlocks.any { it.status == SpendingCapStatus.EXCEEDED }
+            val bannerAccent = if (hasExceeded) MaterialTheme.colorScheme.error else VaultGold
+            Surface(
+              shape = MaterialTheme.shapes.large,
+              color = if (hasExceeded) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+              border = BorderStroke(1.2.dp, bannerAccent.copy(alpha = 0.65f)),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("monthly_cap_alerts_banner"),
+            ) {
+              Row(
+                modifier = Modifier.padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.WarningAmber,
+                  contentDescription = "Monthly spending cap alert",
+                  tint = bannerAccent,
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  Text(
+                    text = if (hasExceeded) {
+                      "${capAlertBlocks.count { it.status == SpendingCapStatus.EXCEEDED }} block(s) exceeded monthly cap"
+                    } else {
+                      "${capAlertBlocks.size} block(s) approaching monthly cap"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (hasExceeded) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
+                  )
+                  Text(
+                    text = capAlertBlocks.joinToString(" • ") {
+                      "${it.blockName}: ${it.utilizationPercent}%"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (hasExceeded) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+            }
+          }
+        }
+
         // Unified 3D Spatial Cockpit with interactive layer toggles & guided camera presets
         item {
           SpatialCockpit3DView(
@@ -339,6 +415,18 @@ fun SpatialVaultScreen(
               onQuickTransaction(TransactionType.PAYOUT)
             },
             onOpenScheduleDialog = onOpenScheduleDialog,
+            ingAccounts = ingAccounts,
+            ingBalances = ingBalances,
+            selectedIngAccountId = selectedIngAccountId,
+            pendingApprovalCount = pendingPayouts.size,
+            pendingApprovalTotalCents = pendingApprovalTotalCents,
+            blockSpendingAlerts = blockSpendingHealthMap,
+            onOpenApprovals = onOpenApprovals,
+            onOpenIngReporting = onOpenIngReporting,
+            fxRatesSnapshot = fxRatesSnapshot,
+            isLoadingFxRates = isLoadingFxRates,
+            fxErrorMessage = fxErrorMessage,
+            onRefreshFxRates = onRefreshFxRates,
           )
         }
 
@@ -520,6 +608,7 @@ fun SpatialVaultScreen(
           items(blocks, key = { it.id }) { block ->
             BankingBlockCard(
               block = block,
+              spendingHealth = blockSpendingHealthMap[block.id],
               isSelected = block.id == selectedBlockId,
               onSelect = { onSelectBlock(if (block.id == selectedBlockId) null else block.id) },
               onEdit = { onOpenEditBlock(block) },
@@ -554,6 +643,7 @@ private fun QuickActionButton(
 @Composable
 private fun BankingBlockCard(
   block: BankingBlock,
+  spendingHealth: BlockSpendingHealth? = null,
   isSelected: Boolean,
   onSelect: () -> Unit,
   onEdit: () -> Unit,
@@ -658,6 +748,40 @@ private fun BankingBlockCard(
         trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
         modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
       )
+
+      if (spendingHealth != null && spendingHealth.capCents != null) {
+        val capColor = when (spendingHealth.status) {
+          SpendingCapStatus.EXCEEDED -> MaterialTheme.colorScheme.error
+          SpendingCapStatus.WARNING -> VaultGold
+          else -> MaterialTheme.colorScheme.tertiary
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "Monthly Spend: ${formatCents(spendingHealth.spentThisMonthCents, block.currencyEnum)} / ${formatCents(spendingHealth.capCents, block.currencyEnum)}",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+              text = "${spendingHealth.status.label} (${spendingHealth.utilizationPercent}%)",
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.SemiBold,
+              color = capColor,
+              modifier = Modifier.testTag("block_cap_status_${block.id}"),
+            )
+          }
+          LinearProgressIndicator(
+            progress = { spendingHealth.utilizationFraction },
+            color = capColor,
+            trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
+            modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+          )
+        }
+      }
     }
   }
 }

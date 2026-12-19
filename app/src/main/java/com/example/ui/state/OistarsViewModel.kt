@@ -23,6 +23,20 @@ import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.model.UserProfile
 import com.example.data.model.VerificationStatus
+import com.example.data.network.FxRatesClient
+import com.example.data.network.FxRatesSnapshot
+import com.example.data.network.IngAccount
+import com.example.data.network.IngBackendSpecStatus
+import com.example.data.network.IngBalance
+import com.example.data.network.IngCardTransaction
+import com.example.data.network.IngOAuthAuthorizeResponse
+import com.example.data.network.IngOAuthStatus
+import com.example.data.network.IngOpenBankingResponseMeta
+import com.example.data.network.IngReconciliationSummary
+import com.example.data.network.IngStatementFormat
+import com.example.data.network.IngStatementMessagesResponse
+import com.example.data.network.IngTransaction
+import com.example.data.network.IngTransactionV2
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -41,6 +55,32 @@ sealed interface UiState<out T> {
   data class Error(val message: String) : UiState<Nothing>
 }
 
+data class IngReportingUiState(
+  val isProxyConfigured: Boolean = false,
+  val isLoading: Boolean = false,
+  val isReconciling: Boolean = false,
+  val errorMessage: String? = null,
+  val specStatus: IngBackendSpecStatus = IngBackendSpecStatus(),
+  val oauthStatus: IngOAuthStatus = IngOAuthStatus(),
+  val pendingOAuthAuthorize: IngOAuthAuthorizeResponse? = null,
+  val lastReconciliation: IngReconciliationSummary? = null,
+  val accounts: List<IngAccount> = emptyList(),
+  val selectedAccountId: String? = null,
+  val balances: List<IngBalance> = emptyList(),
+  val standardTransactions: List<IngTransaction> = emptyList(),
+  val extendedTransactions: List<IngTransactionV2> = emptyList(),
+  val cardTransactions: List<IngCardTransaction> = emptyList(),
+  val lastStatement: IngStatementMessagesResponse? = null,
+  val lastMeta: IngOpenBankingResponseMeta? = null,
+)
+
+data class FxRatesUiState(
+  val baseCurrency: String = CurrencyCode.EUR.name,
+  val snapshot: FxRatesSnapshot? = null,
+  val isLoading: Boolean = false,
+  val errorMessage: String? = null,
+)
+
 enum class AppSection(val label: String) {
   SPATIAL_VAULT("Spatial Vault"),
   PAYOUT_RAILS("Payouts"),
@@ -53,6 +93,7 @@ class OistarsViewModel(
   private val currentUserId: String,
   private val initialDisplayName: String,
   private val initialEmail: String?,
+  private val fxRatesClient: FxRatesClient = FxRatesClient(),
 ) : ViewModel() {
 
   private val _selectedSection = MutableStateFlow(AppSection.SPATIAL_VAULT)
@@ -102,6 +143,14 @@ class OistarsViewModel(
     repository
       .observeBeneficiaries(currentUserId)
       .asUiState("Failed to observe saved beneficiaries")
+
+  private val _ingReportingState = MutableStateFlow(
+    IngReportingUiState(isProxyConfigured = repository.isIngProxyConfigured()),
+  )
+  val ingReportingState: StateFlow<IngReportingUiState> = _ingReportingState.asStateFlow()
+
+  private val _fxRatesState = MutableStateFlow(FxRatesUiState())
+  val fxRatesState: StateFlow<FxRatesUiState> = _fxRatesState.asStateFlow()
 
   init {
     viewModelScope.launch {
@@ -170,6 +219,8 @@ class OistarsViewModel(
     accentColorKey: AccentColorKey,
     spatialOrder: Long,
     spatialDepthDp: Long,
+    monthlySpendingCapCents: Long? = null,
+    alertThresholdPercent: Long = 80L,
   ) = runAction("Banking block \"$blockName\" created") {
     repository.createBankingBlock(
       blockName = blockName,
@@ -180,6 +231,8 @@ class OistarsViewModel(
       accentColorKey = accentColorKey,
       spatialOrder = spatialOrder,
       spatialDepthDp = spatialDepthDp,
+      monthlySpendingCapCents = monthlySpendingCapCents,
+      alertThresholdPercent = alertThresholdPercent,
     )
   }
 
@@ -193,6 +246,8 @@ class OistarsViewModel(
     spatialOrder: Long,
     spatialDepthDp: Long,
     status: BlockStatus,
+    monthlySpendingCapCents: Long? = null,
+    alertThresholdPercent: Long = 80L,
   ) = runAction("Updated \"$blockName\"") {
     repository.updateBankingBlock(
       blockId = blockId,
@@ -204,6 +259,8 @@ class OistarsViewModel(
       spatialOrder = spatialOrder,
       spatialDepthDp = spatialDepthDp,
       status = status,
+      monthlySpendingCapCents = monthlySpendingCapCents,
+      alertThresholdPercent = alertThresholdPercent,
     )
   }
 
@@ -580,6 +637,334 @@ class OistarsViewModel(
       autoApproveSmallPayouts = autoApproveSmallPayouts,
       dailyPayoutLimitCents = dailyPayoutLimitCents,
     )
+  }
+
+  // --- ING Real-time Account Reporting API v8.1.1 ---
+
+  fun selectIngAccount(accountId: String) {
+    _ingReportingState.value = _ingReportingState.value.copy(
+      selectedAccountId = accountId,
+      balances = emptyList(),
+      standardTransactions = emptyList(),
+      extendedTransactions = emptyList(),
+      cardTransactions = emptyList(),
+      lastStatement = null,
+      errorMessage = null,
+    )
+  }
+
+  fun syncIngSpecAndAccounts() {
+    if (!_ingReportingState.value.isProxyConfigured) {
+      _ingReportingState.value = _ingReportingState.value.copy(
+        errorMessage = "Configure OISTARS_BACKEND_URL and server ING credentials to connect live accounts.",
+      )
+      return
+    }
+    viewModelScope.launch {
+      _ingReportingState.value = _ingReportingState.value.copy(isLoading = true, errorMessage = null)
+      val specResult = repository.fetchIngSpecStatus()
+      val updatedSpec = specResult.getOrNull() ?: _ingReportingState.value.specStatus
+      val oauthResult = repository.fetchIngOAuthStatus()
+      val updatedOAuth = oauthResult.getOrNull() ?: _ingReportingState.value.oauthStatus
+      val accountsResult = repository.listIngAccounts()
+      accountsResult
+        .onSuccess { resp ->
+          val nextSelected = _ingReportingState.value.selectedAccountId
+            ?.takeIf { id -> resp.accounts.any { it.resourceId == id } }
+            ?: resp.accounts.firstOrNull()?.resourceId
+          _ingReportingState.value = _ingReportingState.value.copy(
+            isLoading = false,
+            specStatus = updatedSpec,
+            oauthStatus = updatedOAuth,
+            accounts = resp.accounts,
+            selectedAccountId = nextSelected,
+            lastMeta = resp.meta,
+          )
+          _actionMessage.value = "Loaded ${resp.accounts.size} ING account(s)"
+        }
+        .onFailure { err ->
+          _ingReportingState.value = _ingReportingState.value.copy(
+            isLoading = false,
+            specStatus = updatedSpec,
+            oauthStatus = updatedOAuth,
+            errorMessage = err.localizedMessage ?: "Failed to load ING accounts",
+          )
+        }
+    }
+  }
+
+  fun startIngOAuthConnect(redirectUri: String? = null) {
+    if (!_ingReportingState.value.isProxyConfigured) {
+      _ingReportingState.value = _ingReportingState.value.copy(
+        errorMessage = "Set OISTARS_BACKEND_URL and server ING OAuth2 secrets before connecting.",
+      )
+      return
+    }
+    viewModelScope.launch {
+      _ingReportingState.value = _ingReportingState.value.copy(isLoading = true, errorMessage = null)
+      repository.startIngOAuthAuthorize(redirectUri = redirectUri)
+        .onSuccess { auth ->
+          _ingReportingState.value = _ingReportingState.value.copy(
+            isLoading = false,
+            pendingOAuthAuthorize = auth,
+          )
+          _actionMessage.value = "ING authorization URL ready — complete consent and paste callback code"
+        }
+        .onFailure { err ->
+          _ingReportingState.value = _ingReportingState.value.copy(
+            isLoading = false,
+            errorMessage = err.localizedMessage ?: "Unable to start ING OAuth2 authorization",
+          )
+        }
+    }
+  }
+
+  fun completeIngOAuthExchange(code: String, state: String, redirectUri: String? = null) {
+    viewModelScope.launch {
+      _ingReportingState.value = _ingReportingState.value.copy(isLoading = true, errorMessage = null)
+      repository.exchangeIngOAuthCode(code = code, state = state, redirectUri = redirectUri)
+        .onSuccess { status ->
+          _ingReportingState.value = _ingReportingState.value.copy(
+            isLoading = false,
+            oauthStatus = status,
+            pendingOAuthAuthorize = null,
+          )
+          _actionMessage.value = "ING OAuth2 connected securely"
+          syncIngSpecAndAccounts()
+        }
+        .onFailure { err ->
+          _ingReportingState.value = _ingReportingState.value.copy(
+            isLoading = false,
+            errorMessage = err.localizedMessage ?: "Failed to exchange ING authorization code",
+          )
+        }
+    }
+  }
+
+  fun refreshIngOAuthToken() {
+    viewModelScope.launch {
+      _ingReportingState.value = _ingReportingState.value.copy(isLoading = true, errorMessage = null)
+      repository.refreshIngOAuthToken()
+        .onSuccess { status ->
+          _ingReportingState.value = _ingReportingState.value.copy(
+            isLoading = false,
+            oauthStatus = status,
+          )
+          _actionMessage.value = "ING OAuth2 token refreshed"
+        }
+        .onFailure { err ->
+          _ingReportingState.value = _ingReportingState.value.copy(
+            isLoading = false,
+            errorMessage = err.localizedMessage ?: "Failed to refresh ING token",
+          )
+        }
+    }
+  }
+
+  fun disconnectIngOAuth() {
+    viewModelScope.launch {
+      _ingReportingState.value = _ingReportingState.value.copy(isLoading = true, errorMessage = null)
+      repository.disconnectIngOAuth()
+        .onSuccess { status ->
+          _ingReportingState.value = _ingReportingState.value.copy(
+            isLoading = false,
+            oauthStatus = status,
+            pendingOAuthAuthorize = null,
+            lastReconciliation = null,
+          )
+          _actionMessage.value = "ING OAuth2 disconnected"
+        }
+        .onFailure { err ->
+          _ingReportingState.value = _ingReportingState.value.copy(
+            isLoading = false,
+            errorMessage = err.localizedMessage ?: "Failed to disconnect ING OAuth2",
+          )
+        }
+    }
+  }
+
+  fun clearPendingIngOAuth() {
+    _ingReportingState.value = _ingReportingState.value.copy(pendingOAuthAuthorize = null)
+  }
+
+  fun reconcileIngAccount(
+    ledgerTransactions: List<BankTransaction> = emptyList(),
+    accountId: String? = _ingReportingState.value.selectedAccountId,
+  ) {
+    val targetId = accountId ?: return
+    val currency = _ingReportingState.value.accounts.firstOrNull { it.resourceId == targetId }?.currency
+    viewModelScope.launch {
+      _ingReportingState.value = _ingReportingState.value.copy(isReconciling = true, errorMessage = null)
+      repository.reconcileIngAccount(
+        accountId = targetId,
+        currency = currency,
+        ledgerTransactions = ledgerTransactions,
+      )
+        .onSuccess { summary ->
+          _ingReportingState.value = _ingReportingState.value.copy(
+            isReconciling = false,
+            lastReconciliation = summary,
+          )
+          _actionMessage.value = if (summary.discrepancyCents == 0L) {
+            "Reconciled: ${summary.matchedCount} matched, balanced"
+          } else {
+            "Reconciled: ${summary.matchedCount} matched, ${summary.unmatchedIngCount} unmatched ING"
+          }
+        }
+        .onFailure { err ->
+          _ingReportingState.value = _ingReportingState.value.copy(
+            isReconciling = false,
+            errorMessage = err.localizedMessage ?: "ING reconciliation failed",
+          )
+        }
+    }
+  }
+
+  fun loadIngBalancesAndTransactions(
+    accountId: String? = _ingReportingState.value.selectedAccountId,
+    ledgerTransactions: List<BankTransaction> = emptyList(),
+  ) {
+    val targetId = accountId ?: return
+    val currency = _ingReportingState.value.accounts.firstOrNull { it.resourceId == targetId }?.currency
+    viewModelScope.launch {
+      _ingReportingState.value = _ingReportingState.value.copy(
+        isLoading = true,
+        errorMessage = null,
+        selectedAccountId = targetId,
+      )
+      val balResult = repository.fetchIngBalances(targetId, currency)
+      val stdResult = repository.fetchIngTransactionsStandard(targetId, currency = currency)
+      val extResult = repository.fetchIngTransactionsExtended(targetId, currency = currency)
+      val firstError = balResult.exceptionOrNull() ?: stdResult.exceptionOrNull() ?: extResult.exceptionOrNull()
+      _ingReportingState.value = _ingReportingState.value.copy(
+        isLoading = false,
+        balances = balResult.getOrNull()?.balances ?: _ingReportingState.value.balances,
+        standardTransactions = stdResult.getOrNull()?.let { it.booked + it.pending + it.info }
+          ?: _ingReportingState.value.standardTransactions,
+        extendedTransactions = extResult.getOrNull()?.let { it.booked + it.pending + it.info }
+          ?: _ingReportingState.value.extendedTransactions,
+        lastMeta = extResult.getOrNull()?.meta ?: stdResult.getOrNull()?.meta ?: balResult.getOrNull()?.meta,
+        errorMessage = firstError?.localizedMessage,
+      )
+      if (firstError == null && ledgerTransactions.isNotEmpty()) {
+        reconcileIngAccount(ledgerTransactions = ledgerTransactions, accountId = targetId)
+      }
+    }
+  }
+
+  fun loadIngCardTransactions(accountId: String? = _ingReportingState.value.selectedAccountId) {
+    val targetId = accountId ?: return
+    viewModelScope.launch {
+      _ingReportingState.value = _ingReportingState.value.copy(isLoading = true, errorMessage = null)
+      repository.fetchIngCardTransactions(targetId)
+        .onSuccess { resp ->
+          _ingReportingState.value = _ingReportingState.value.copy(
+            isLoading = false,
+            cardTransactions = resp.booked + resp.pending,
+            lastMeta = resp.meta,
+          )
+        }
+        .onFailure { err ->
+          _ingReportingState.value = _ingReportingState.value.copy(
+            isLoading = false,
+            errorMessage = err.localizedMessage ?: "Failed to load ING card transactions",
+          )
+        }
+    }
+  }
+
+  fun loadIngStatement(
+    format: IngStatementFormat,
+    bookDate: String,
+    accountId: String? = _ingReportingState.value.selectedAccountId,
+  ) {
+    val targetId = accountId ?: return
+    viewModelScope.launch {
+      _ingReportingState.value = _ingReportingState.value.copy(isLoading = true, errorMessage = null)
+      repository.fetchIngStatementMessages(targetId, format, bookDate)
+        .onSuccess { resp ->
+          _ingReportingState.value = _ingReportingState.value.copy(
+            isLoading = false,
+            lastStatement = resp,
+            lastMeta = resp.meta,
+          )
+          _actionMessage.value = if (resp.noContent) {
+            "No ${format.label} messages for $bookDate"
+          } else {
+            "Loaded ${format.label} for $bookDate"
+          }
+        }
+        .onFailure { err ->
+          _ingReportingState.value = _ingReportingState.value.copy(
+            isLoading = false,
+            errorMessage = err.localizedMessage ?: "Failed to fetch statement messages",
+          )
+        }
+    }
+  }
+
+  fun importIngTransactions(fallbackCurrency: CurrencyCode) {
+    val state = _ingReportingState.value
+    val accountId = state.selectedAccountId ?: return
+    val mapped = if (state.extendedTransactions.isNotEmpty()) {
+      state.extendedTransactions.map { it.toBankTransaction(accountId, fallbackCurrency) }
+    } else {
+      state.standardTransactions.map { it.toBankTransaction(accountId, fallbackCurrency) }
+    }
+    if (mapped.isEmpty()) {
+      _actionMessage.value = "No ING transactions loaded to import"
+      return
+    }
+    viewModelScope.launch {
+      _isBusy.value = true
+      repository.importIngTransactionsToLedger(mapped)
+        .onSuccess { count ->
+          _actionMessage.value = if (count > 0) {
+            "Imported $count ING transaction(s) into ledger"
+          } else {
+            "All loaded ING transactions are already in your ledger"
+          }
+        }
+        .onFailure { err ->
+          _actionMessage.value = err.localizedMessage ?: "Could not import ING transactions"
+        }
+      _isBusy.value = false
+    }
+  }
+
+  fun refreshFxRates(
+    baseCurrency: CurrencyCode = (userProfileState.value as? UiState.Success)?.data?.currencyEnum ?: CurrencyCode.EUR,
+    extraCurrencies: Collection<String> = emptyList(),
+  ) {
+    if (_fxRatesState.value.isLoading) return
+    val baseCode = baseCurrency.name
+    val targets = (FxRatesClient.DEFAULT_TARGET_CURRENCIES + extraCurrencies)
+      .map { it.trim().uppercase(java.util.Locale.US) }
+      .filter { it.length == 3 && it != baseCode }
+      .distinct()
+    viewModelScope.launch {
+      _fxRatesState.value = _fxRatesState.value.copy(
+        baseCurrency = baseCode,
+        isLoading = true,
+        errorMessage = null,
+      )
+      fxRatesClient.fetchLatestRates(baseCurrency = baseCode, targetCurrencies = targets)
+        .onSuccess { snapshot ->
+          _fxRatesState.value = FxRatesUiState(
+            baseCurrency = baseCode,
+            snapshot = snapshot,
+            isLoading = false,
+            errorMessage = null,
+          )
+        }
+        .onFailure { err ->
+          _fxRatesState.value = _fxRatesState.value.copy(
+            baseCurrency = baseCode,
+            isLoading = false,
+            errorMessage = err.localizedMessage ?: "Live FX rates unavailable",
+          )
+        }
+    }
   }
 
   private fun runAction(

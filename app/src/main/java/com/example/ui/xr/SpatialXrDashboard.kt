@@ -100,6 +100,9 @@ import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.model.UserProfile
 import com.example.data.model.formatCents
+import com.example.data.network.FxRatesSnapshot
+import com.example.data.network.IngAccount
+import com.example.data.network.IngBalance
 import com.example.ui.state.AppSection
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -146,6 +149,13 @@ fun SpatialXrDashboardSubspace(
   onInspectTransaction: (BankTransaction) -> Unit,
   onSensitiveVerified: () -> Unit,
   onLockSensitiveAccess: () -> Unit,
+  fxRatesSnapshot: FxRatesSnapshot? = null,
+  isLoadingFxRates: Boolean = false,
+  fxErrorMessage: String? = null,
+  onRefreshFxRates: () -> Unit = {},
+  ingAccounts: List<IngAccount> = emptyList(),
+  ingBalances: List<IngBalance> = emptyList(),
+  selectedIngAccountId: String? = null,
   activeCenterContent: @Composable (Modifier) -> Unit,
 ) {
   val defaultCurrency = profile?.currencyEnum ?: CurrencyCode.USD
@@ -467,6 +477,13 @@ fun SpatialXrDashboardSubspace(
               onInspectTransaction = onInspectTransaction,
               onConfigureBlock = onOpenEditBlock,
               onCreateBlock = onCreateBlock,
+              fxRatesSnapshot = fxRatesSnapshot,
+              isLoadingFxRates = isLoadingFxRates,
+              fxErrorMessage = fxErrorMessage,
+              onRefreshFxRates = onRefreshFxRates,
+              ingAccounts = ingAccounts,
+              ingBalances = ingBalances,
+              selectedIngAccountId = selectedIngAccountId,
               modifier = Modifier.padding(innerPadding),
             )
           } else {
@@ -723,6 +740,13 @@ fun SpatialFinancialGraphsPanelContent(
   onInspectTransaction: (BankTransaction) -> Unit,
   onConfigureBlock: (BankingBlock) -> Unit = {},
   onCreateBlock: () -> Unit = {},
+  fxRatesSnapshot: FxRatesSnapshot? = null,
+  isLoadingFxRates: Boolean = false,
+  fxErrorMessage: String? = null,
+  onRefreshFxRates: () -> Unit = {},
+  ingAccounts: List<IngAccount> = emptyList(),
+  ingBalances: List<IngBalance> = emptyList(),
+  selectedIngAccountId: String? = null,
   modifier: Modifier = Modifier,
 ) {
   LazyColumn(
@@ -771,6 +795,13 @@ fun SpatialFinancialGraphsPanelContent(
           onSelectDestination = onSelectDestination,
           onConfigureBlock = onConfigureBlock,
           onCreateBlock = onCreateBlock,
+          ingAccounts = ingAccounts,
+          ingBalances = ingBalances,
+          selectedIngAccountId = selectedIngAccountId,
+          fxRatesSnapshot = fxRatesSnapshot,
+          isLoadingFxRates = isLoadingFxRates,
+          fxErrorMessage = fxErrorMessage,
+          onRefreshFxRates = onRefreshFxRates,
         )
 
         XrGraphLens.INCOME_EXPENSE -> SpatialIncomeExpenseTrendChart3D(
