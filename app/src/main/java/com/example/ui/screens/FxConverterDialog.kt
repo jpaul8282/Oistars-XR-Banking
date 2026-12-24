@@ -44,11 +44,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.network.FxHistoricalBundle
 import com.example.data.network.FxRatesSnapshot
 import com.example.data.network.currencyAccentColor
 import com.example.data.network.currencyDisplaySymbol
 import com.example.notifications.FxAlertDirection
 import com.example.notifications.FxRateAlert
+import com.example.ui.components.FxTrendSparklineCard
 import com.example.ui.theme.CoralAlert
 import com.example.ui.theme.EmeraldYield
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -70,6 +72,9 @@ fun FxConverterDialog(
   onDeleteAlert: (alertId: String) -> Unit = {},
   onOpenBlockTransfer: () -> Unit = {},
   onRefreshFx: () -> Unit = {},
+  history7d: FxHistoricalBundle? = null,
+  history30d: FxHistoricalBundle? = null,
+  isLoadingHistory: Boolean = false,
   onDismiss: () -> Unit,
 ) {
   var fromCurrency by remember { mutableStateOf(initialFromCurrency.uppercase(Locale.US)) }
@@ -240,6 +245,15 @@ fun FxConverterDialog(
             }
           }
         }
+
+        FxTrendSparklineCard(
+          fromCurrency = fromCurrency,
+          toCurrency = toCurrency,
+          history7d = history7d,
+          history30d = history30d,
+          isLoading = isLoadingHistory,
+          accentColor = currencyAccentColor(toCurrency),
+        )
 
         if (canTransferBetweenBlocks) {
           FilledTonalButton(

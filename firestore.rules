@@ -98,6 +98,7 @@ service cloud.firestore {
              data.referenceCode is string && data.referenceCode.size() >= 4 && data.referenceCode.size() <= 32 &&
              (!('remotePayoutId' in data) || (data.remotePayoutId is string && data.remotePayoutId.size() <= 128)) &&
              (!('idempotencyKey' in data) || (data.idempotencyKey is string && data.idempotencyKey.size() <= 128)) &&
+             (!('vatCategoryOverride' in data) || data.vatCategoryOverride == null || (data.vatCategoryOverride is string && data.vatCategoryOverride in ['STANDARD_21', 'REDUCED_9', 'ZERO_EXEMPT', 'REVERSE_CHARGE', 'NON_VAT'])) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -274,7 +275,7 @@ service cloud.firestore {
                            'title', 'txType', 'amountCents', 'currency',
                            'sourceBlockId', 'sourceBlockName', 'destinationId', 'destinationLabel',
                            'category', 'note', 'status', 'referenceCode',
-                           'remotePayoutId', 'idempotencyKey', 'createdAt', 'updatedAt'
+                           'remotePayoutId', 'idempotencyKey', 'vatCategoryOverride', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidBankTransaction(incoming());
 
@@ -289,9 +290,9 @@ service cloud.firestore {
                            // Action: Resolve Pending Transaction (Settle or Cancel)
                            (existing().status == 'PENDING' &&
                             incoming().status in ['COMPLETED', 'CANCELLED'] &&
-                            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'updatedAt'])) ||
-                           // Action: Update Memo Note on Active/Completed Record
-                           incoming().diff(existing()).affectedKeys().hasOnly(['note', 'updatedAt'])
+                            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'vatCategoryOverride', 'updatedAt'])) ||
+                           // Action: Update Memo Note or VAT Category Override on Active/Completed Record
+                           incoming().diff(existing()).affectedKeys().hasOnly(['note', 'vatCategoryOverride', 'updatedAt'])
                          );
 
         allow delete: if isOwner(userId) && isValidId(transactionId);

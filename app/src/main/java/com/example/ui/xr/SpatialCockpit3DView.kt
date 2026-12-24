@@ -94,22 +94,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.xr.compose.spatial.SpatialElevation
 import androidx.xr.compose.spatial.SpatialElevationLevel
+import com.example.audio.SpatialAudioCue
+import com.example.audio.SpatialAudioFeedback
+import com.example.audio.SpatialAudioSynthesizer
 import com.example.data.model.BankTransaction
 import com.example.data.model.BankingBlock
 import com.example.data.model.BlockSpendingHealth
 import com.example.data.model.BlockStatus
 import com.example.data.model.CurrencyCode
 import com.example.data.model.PayoutDestination
+import com.example.data.model.ScheduledTransfer
 import com.example.data.model.SpendingCapStatus
 import com.example.data.model.formatCents
 import androidx.compose.ui.geometry.Size
 import com.example.data.network.FxCurrencyNodeSummary
+import com.example.data.network.FxHistoricalBundle
 import com.example.data.network.FxRatesSnapshot
 import com.example.data.network.IngAccount
 import com.example.data.network.IngBalance
 import com.example.data.network.IngBalanceType
 import com.example.data.network.buildCurrencyNodeSummaries
 import com.example.data.network.currencyDisplaySymbol
+import com.example.ui.components.FxTrendSparklineCard
 import com.example.ui.theme.CoralAlert
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldYield
@@ -128,6 +134,7 @@ enum class CockpitLayer(val label: String) {
   FX_CURRENCY_SPHERES("FX Spheres"),
   ING_LIVE_NODES("ING Live"),
   GROWTH_CURVE("Growth"),
+  CASHFLOW_RUNWAY("90d Runway"),
   CASHFLOW_TRENDS("Cashflow"),
   ANALYTICS_NET("Network"),
   FLOOR_GRID("Grid"),
@@ -185,6 +192,10 @@ fun SpatialCockpit3DView(
   fxErrorMessage: String? = null,
   onRefreshFxRates: () -> Unit = {},
   onOpenFxConverter: (fromCurrency: String, toCurrency: String) -> Unit = { _, _ -> },
+  schedules: List<ScheduledTransfer> = emptyList(),
+  fxHistory7d: FxHistoricalBundle? = null,
+  fxHistory30d: FxHistoricalBundle? = null,
+  isLoadingFxHistory: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   var activeLayers by remember(spatialGridEnabled, ingAccounts.isNotEmpty()) {
@@ -193,6 +204,7 @@ fun SpatialCockpit3DView(
         add(CockpitLayer.BLOCKS_AND_RAILS)
         add(CockpitLayer.FX_CURRENCY_SPHERES)
         add(CockpitLayer.GROWTH_CURVE)
+        add(CockpitLayer.CASHFLOW_RUNWAY)
         if (ingAccounts.isNotEmpty()) add(CockpitLayer.ING_LIVE_NODES)
         if (spatialGridEnabled) add(CockpitLayer.FLOOR_GRID)
       },
@@ -256,6 +268,14 @@ fun SpatialCockpit3DView(
 
   val growthSeries = remember(growthDataset, showForecast) {
     if (showForecast) growthDataset.points + growthDataset.projectedPoints else growthDataset.points
+  }
+  val runwayProjection = remember(blocks, transactions, schedules) {
+    buildCashflowRunwayProjection(
+      blocks = blocks,
+      transactions = transactions,
+      schedules = schedules,
+      horizonDays = 90,
+    )
   }
 
   val currencyNodes = remember(blocks, ingAccounts, ingBalances, selectedIngAccountId, defaultCurrency, fxRatesSnapshot) {
@@ -400,6 +420,7 @@ fun SpatialCockpit3DView(
         FilterChip(
           selected = isOn,
           onClick = {
+            SpatialAudioFeedback.play(SpatialAudioCue.LAYER_TOGGLE)
             activeLayers = if (isOn && activeLayers.size > 1) {
               activeLayers - layer
             } else {
@@ -431,6 +452,7 @@ fun SpatialCockpit3DView(
         errorMessage = fxErrorMessage,
         selectedCurrencyCode = inspectedCurrencyCode,
         onSelectCurrency = { code ->
+          SpatialAudioFeedback.play(SpatialAudioCue.CARD_SELECT)
           onSelectBlock(null)
           onSelectDestination(null)
           selectedCategoryName = null
@@ -448,6 +470,13 @@ fun SpatialCockpit3DView(
       )
     }
 
+    if (CockpitLayer.CASHFLOW_RUNWAY in activeLayers) {
+      CockpitRunwaySummaryStrip(
+        projection = runwayProjection,
+        currency = defaultCurrency,
+      )
+    }
+
     // Guided Camera Presets + Timeframe + Forecast
     Row(
       modifier = Modifier
@@ -460,6 +489,7 @@ fun SpatialCockpit3DView(
         FilterChip(
           selected = activePreset == preset,
           onClick = {
+            SpatialAudioFeedback.play(SpatialAudioCue.PANEL_FOCUS)
             activePreset = preset
             autoOrbit = false
             targetYaw = preset.yaw
@@ -535,6 +565,14 @@ fun SpatialCockpit3DView(
                     (dx * dx + dy * dy) <= (target.radiusPx * target.radiusPx)
                   }
                   .minByOrNull { it.depth }
+
+                if (hit != null) {
+                  val pan = SpatialAudioSynthesizer.computeAzimuthFromScreenX(
+                    screenX = hit.center.x,
+                    viewportWidth = size.width.toFloat(),
+                  )
+                  SpatialAudioFeedback.play(SpatialAudioCue.CARD_SELECT, azimuthPan = pan)
+                }
 
                 when (hit?.kind) {
                   CockpitHitKind.BLOCK -> {
@@ -678,6 +716,25 @@ fun SpatialCockpit3DView(
               labelColor = onSurfaceVariant,
               textMeasurer = textMeasurer,
               targets = targets,
+            )
+          }
+
+          // Layer 3b: 90-Day Cashflow Runway & Forecast Curve
+          if (CockpitLayer.CASHFLOW_RUNWAY in activeLayers && runwayProjection.points.size >= 2) {
+            drawCockpitCashflowRunway(
+              projection = runwayProjection,
+              cx = cx,
+              cy = cy,
+              scale = scale,
+              yaw = effectiveYaw,
+              pitch = animatedPitch,
+              pulsePhase = pulsePhase,
+              safeColor = EmeraldYield,
+              warnColor = CoralAlert,
+              goldColor = VaultGold,
+              labelColor = onSurfaceColor,
+              surfaceColor = surfaceColor,
+              textMeasurer = textMeasurer,
             )
           }
 
@@ -982,6 +1039,9 @@ fun SpatialCockpit3DView(
             allNodes = currencyNodes,
             isLoadingFx = isLoadingFxRates,
             onRefreshFx = onRefreshFxRates,
+            history7d = fxHistory7d,
+            history30d = fxHistory30d,
+            isLoadingHistory = isLoadingFxHistory,
             onOpenConverter = {
               val target = if (inspectedCurrencyNode.currencyCode == defaultCurrency.name) {
                 currencyNodes.firstOrNull { it.currencyCode != defaultCurrency.name }?.currencyCode
@@ -1036,6 +1096,7 @@ private fun layerIcon(layer: CockpitLayer): ImageVector = when (layer) {
   CockpitLayer.FX_CURRENCY_SPHERES -> Icons.Rounded.CurrencyExchange
   CockpitLayer.ING_LIVE_NODES -> Icons.Rounded.AccountBalance
   CockpitLayer.GROWTH_CURVE -> Icons.AutoMirrored.Rounded.ShowChart
+  CockpitLayer.CASHFLOW_RUNWAY -> Icons.AutoMirrored.Rounded.TrendingUp
   CockpitLayer.CASHFLOW_TRENDS -> Icons.Rounded.BarChart
   CockpitLayer.ANALYTICS_NET -> Icons.Rounded.Hub
   CockpitLayer.FLOOR_GRID -> Icons.Rounded.Grid4x4
@@ -1678,6 +1739,9 @@ private fun CockpitCurrencySphereInspectorCard(
   allNodes: List<FxCurrencyNodeSummary>,
   isLoadingFx: Boolean,
   onRefreshFx: () -> Unit,
+  history7d: FxHistoricalBundle? = null,
+  history30d: FxHistoricalBundle? = null,
+  isLoadingHistory: Boolean = false,
   onOpenConverter: () -> Unit = {},
   onDismiss: () -> Unit,
 ) {
@@ -1802,6 +1866,23 @@ private fun CockpitCurrencySphereInspectorCard(
           }
         }
       }
+
+      val sparkTarget = if (node.isBaseCurrency) {
+        allNodes.firstOrNull { !it.isBaseCurrency }?.currencyCode
+          ?: if (node.currencyCode == "EUR") "USD" else "EUR"
+      } else {
+        baseCurrency.name
+      }
+      val sparkFrom = if (node.isBaseCurrency) node.currencyCode else baseCurrency.name
+      val sparkTo = if (node.isBaseCurrency) sparkTarget else node.currencyCode
+      FxTrendSparklineCard(
+        fromCurrency = sparkFrom,
+        toCurrency = sparkTo,
+        history7d = history7d,
+        history30d = history30d,
+        isLoading = isLoadingHistory,
+        accentColor = node.accentColor,
+      )
 
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -2581,5 +2662,181 @@ private fun DrawScope.drawCockpitCurrencySpheres(
       radiusPx = max(30f, r + 10f),
       depth = item.depth - 0.15f,
     )
+  }
+}
+
+@Composable
+private fun CockpitRunwaySummaryStrip(
+  projection: CashflowRunwayProjection,
+  currency: CurrencyCode,
+) {
+  val accent = when {
+    projection.runwayDaysUntilZero != null -> CoralAlert
+    projection.isDepleting -> VaultGold
+    else -> EmeraldYield
+  }
+  val runwayText = projection.runwayDaysUntilZero?.let { "Runway: ${it}d" } ?: "Runway: 90d+"
+  val burnSign = if (projection.monthlyNetBurnCents >= 0L) "+" else ""
+
+  Surface(
+    shape = MaterialTheme.shapes.large,
+    color = MaterialTheme.colorScheme.surfaceContainer,
+    border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("cockpit_runway_summary"),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = "90D CASHFLOW RUNWAY · $runwayText",
+          style = MaterialTheme.typography.labelSmall,
+          fontFamily = JetBrainsMonoFontFamily,
+          fontWeight = FontWeight.Bold,
+          color = accent,
+        )
+        Text(
+          text = "Net 30d: $burnSign${formatCents(projection.monthlyNetBurnCents, currency)}  •  Scheduled 90d: ${if (projection.scheduled90dNetCents >= 0L) "+" else ""}${formatCents(projection.scheduled90dNetCents, currency)}",
+          style = MaterialTheme.typography.labelSmall,
+          fontFamily = JetBrainsMonoFontFamily,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      Column(horizontalAlignment = Alignment.End) {
+        Text(
+          text = "Day 90",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+          text = formatCents(projection.endingBalanceCents, currency),
+          style = MaterialTheme.typography.labelMedium,
+          fontFamily = JetBrainsMonoFontFamily,
+          fontWeight = FontWeight.Bold,
+          color = accent,
+        )
+      }
+    }
+  }
+}
+
+private fun DrawScope.drawCockpitCashflowRunway(
+  projection: CashflowRunwayProjection,
+  cx: Float,
+  cy: Float,
+  scale: Float,
+  yaw: Float,
+  pitch: Float,
+  pulsePhase: Float,
+  safeColor: Color,
+  warnColor: Color,
+  goldColor: Color,
+  labelColor: Color,
+  surfaceColor: Color,
+  textMeasurer: TextMeasurer,
+) {
+  val pts = projection.points
+  if (pts.size < 2) return
+  val maxBal = projection.peakBalanceCents.toFloat().coerceAtLeast(1f)
+  val minBal = projection.minBalanceCents.toFloat()
+  val span = (maxBal - minBal).coerceAtLeast(1f)
+  val curveColor = when {
+    projection.runwayDaysUntilZero != null -> warnColor
+    projection.isDepleting -> goldColor
+    else -> safeColor
+  }
+
+  val screenPts = pts.map { p ->
+    val t = p.dayOffset.toFloat() / projection.horizonDays.toFloat().coerceAtLeast(1f)
+    val wx = -2.4f + t * 4.8f
+    val normY = ((p.projectedBalanceCents.toFloat() - minBal) / span).coerceIn(0f, 1f)
+    val wy = 0.65f - normY * 2.25f
+    val wz = 1.65f + sin(t * PI.toFloat()) * 0.45f
+    val projected = projectVaultPoint(VaultVec3(wx, wy, wz), cx, cy, scale, yaw, pitch)
+    p to Offset(projected.first, projected.second)
+  }
+
+  // Soft vertical projection curtain under the runway arc
+  val baseLinePts = pts.map { p ->
+    val t = p.dayOffset.toFloat() / projection.horizonDays.toFloat().coerceAtLeast(1f)
+    val wx = -2.4f + t * 4.8f
+    val wz = 1.65f + sin(t * PI.toFloat()) * 0.45f
+    val projected = projectVaultPoint(VaultVec3(wx, 0.72f, wz), cx, cy, scale, yaw, pitch)
+    Offset(projected.first, projected.second)
+  }
+
+  val ribbon = Path().apply {
+    moveTo(baseLinePts.first().x, baseLinePts.first().y)
+    screenPts.forEach { lineTo(it.second.x, it.second.y) }
+    for (i in baseLinePts.lastIndex downTo 0) {
+      lineTo(baseLinePts[i].x, baseLinePts[i].y)
+    }
+    close()
+  }
+  drawPath(
+    path = ribbon,
+    brush = Brush.verticalGradient(
+      colors = listOf(curveColor.copy(alpha = 0.22f), curveColor.copy(alpha = 0.02f)),
+    ),
+  )
+
+  // Glowing dashed 90-day trajectory line
+  val path = Path().apply {
+    screenPts.forEachIndexed { idx, (_, off) ->
+      if (idx == 0) moveTo(off.x, off.y) else lineTo(off.x, off.y)
+    }
+  }
+  drawPath(
+    path = path,
+    color = curveColor.copy(alpha = 0.35f),
+    style = Stroke(width = 7f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+  )
+  drawPath(
+    path = path,
+    color = curveColor,
+    style = Stroke(
+      width = 2.8f,
+      cap = StrokeCap.Round,
+      join = StrokeJoin.Round,
+      pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 7f)),
+    ),
+  )
+
+  // Milestone beacons at 30d, 60d, 90d
+  val milestoneDays = setOf(30, 60, 90)
+  val pulse = 0.85f + 0.15f * sin(pulsePhase * 1.4f)
+  screenPts.forEach { (point, off) ->
+    if (point.dayOffset in milestoneDays) {
+      drawCircle(
+        color = curveColor.copy(alpha = 0.26f * pulse),
+        radius = 12f,
+        center = off,
+      )
+      drawCircle(color = curveColor, radius = 5f, center = off)
+      drawCircle(color = Color.White, radius = 2.2f, center = off)
+      val tagText = "${point.dayOffset}d"
+      val layout = textMeasurer.measure(
+        text = tagText,
+        style = TextStyle(
+          color = labelColor,
+          fontSize = 8.sp,
+          fontFamily = JetBrainsMonoFontFamily,
+          fontWeight = FontWeight.Bold,
+        ),
+      )
+      drawRoundRect(
+        color = surfaceColor.copy(alpha = 0.88f),
+        topLeft = Offset(off.x - layout.size.width * 0.5f - 4f, off.y - layout.size.height - 9f),
+        size = Size(layout.size.width + 8f, layout.size.height + 3f),
+        cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f),
+      )
+      drawText(layout, topLeft = Offset(off.x - layout.size.width * 0.5f, off.y - layout.size.height - 7.5f))
+    }
   }
 }

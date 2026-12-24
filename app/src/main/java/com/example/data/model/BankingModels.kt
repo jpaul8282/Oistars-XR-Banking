@@ -295,6 +295,7 @@ data class BankTransaction(
   val referenceCode: String = "",
   val remotePayoutId: String? = null,
   val idempotencyKey: String? = null,
+  val vatCategoryOverride: String? = null,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {

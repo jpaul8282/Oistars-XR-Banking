@@ -89,6 +89,8 @@ import androidx.xr.scenecore.scene
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import com.example.R
+import com.example.audio.SpatialAudioCue
+import com.example.audio.SpatialAudioFeedback
 import com.example.auth.SensitiveAccessAuthGate
 import com.example.data.model.BankTransaction
 import com.example.data.model.BankingBlock
@@ -96,10 +98,12 @@ import com.example.data.model.CurrencyCode
 import com.example.data.model.IbanDetails
 import com.example.data.model.IbanValidator
 import com.example.data.model.PayoutDestination
+import com.example.data.model.ScheduledTransfer
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.model.UserProfile
 import com.example.data.model.formatCents
+import com.example.data.network.FxHistoricalBundle
 import com.example.data.network.FxRatesSnapshot
 import com.example.data.network.IngAccount
 import com.example.data.network.IngBalance
@@ -159,6 +163,10 @@ fun SpatialXrDashboardSubspace(
   onOpenApprovals: () -> Unit = { onSelectSection(AppSection.PAYOUT_RAILS) },
   onOpenIngReporting: () -> Unit = { onSelectSection(AppSection.PAYOUT_RAILS) },
   onOpenFxConverter: (fromCurrency: String, toCurrency: String) -> Unit = { _, _ -> },
+  schedules: List<ScheduledTransfer> = emptyList(),
+  fxHistory7d: FxHistoricalBundle? = null,
+  fxHistory30d: FxHistoricalBundle? = null,
+  isLoadingFxHistory: Boolean = false,
   activeCenterContent: @Composable (Modifier) -> Unit,
 ) {
   val defaultCurrency = profile?.currencyEnum ?: CurrencyCode.USD
@@ -224,6 +232,7 @@ fun SpatialXrDashboardSubspace(
                 actions = {
                   IconButton(
                     onClick = {
+                      SpatialAudioFeedback.play(SpatialAudioCue.PANEL_FOCUS, azimuthPan = -0.65f)
                       focusedPanel = if (focusedPanel == XrFloatingPanelFocus.BALANCES) null else XrFloatingPanelFocus.BALANCES
                     },
                     modifier = Modifier.size(48.dp).testTag("xr_focus_balances_button"),
@@ -444,6 +453,7 @@ fun SpatialXrDashboardSubspace(
               actions = {
                 IconButton(
                   onClick = {
+                    SpatialAudioFeedback.play(SpatialAudioCue.PANEL_FOCUS, azimuthPan = 0f)
                     focusedPanel = if (focusedPanel == XrFloatingPanelFocus.GRAPHS) null else XrFloatingPanelFocus.GRAPHS
                   },
                   modifier = Modifier.size(48.dp).testTag("xr_focus_graphs_button"),
@@ -490,6 +500,10 @@ fun SpatialXrDashboardSubspace(
               onOpenApprovals = onOpenApprovals,
               onOpenIngReporting = onOpenIngReporting,
               onOpenFxConverter = onOpenFxConverter,
+              schedules = schedules,
+              fxHistory7d = fxHistory7d,
+              fxHistory30d = fxHistory30d,
+              isLoadingFxHistory = isLoadingFxHistory,
               modifier = Modifier.padding(innerPadding),
             )
           } else {
@@ -527,6 +541,7 @@ fun SpatialXrDashboardSubspace(
               actions = {
                 IconButton(
                   onClick = {
+                    SpatialAudioFeedback.play(SpatialAudioCue.PANEL_FOCUS, azimuthPan = 0.65f)
                     focusedPanel = if (focusedPanel == XrFloatingPanelFocus.TRANSACTIONS) null else XrFloatingPanelFocus.TRANSACTIONS
                   },
                   modifier = Modifier.size(48.dp).testTag("xr_focus_transactions_button"),
@@ -677,7 +692,10 @@ fun SpatialAccountBalancesPanelContent(
           modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.medium)
-            .clickable { onSelectBlock(if (selected) null else block.id) }
+            .clickable {
+              SpatialAudioFeedback.play(SpatialAudioCue.CARD_SELECT, azimuthPan = -0.65f)
+              onSelectBlock(if (selected) null else block.id)
+            }
             .testTag("xr_balance_block_${block.id}"),
         ) {
           Column(
@@ -756,6 +774,10 @@ fun SpatialFinancialGraphsPanelContent(
   onOpenApprovals: () -> Unit = {},
   onOpenIngReporting: () -> Unit = {},
   onOpenFxConverter: (fromCurrency: String, toCurrency: String) -> Unit = { _, _ -> },
+  schedules: List<ScheduledTransfer> = emptyList(),
+  fxHistory7d: FxHistoricalBundle? = null,
+  fxHistory30d: FxHistoricalBundle? = null,
+  isLoadingFxHistory: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   LazyColumn(
@@ -814,6 +836,10 @@ fun SpatialFinancialGraphsPanelContent(
           onOpenApprovals = onOpenApprovals,
           onOpenIngReporting = onOpenIngReporting,
           onOpenFxConverter = onOpenFxConverter,
+          schedules = schedules,
+          fxHistory7d = fxHistory7d,
+          fxHistory30d = fxHistory30d,
+          isLoadingFxHistory = isLoadingFxHistory,
         )
 
         XrGraphLens.INCOME_EXPENSE -> SpatialIncomeExpenseTrendChart3D(
@@ -968,7 +994,10 @@ fun SpatialRecentTransactionsPanelContent(
           modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.medium)
-            .clickable { onSelectTransaction(tx) }
+            .clickable {
+              SpatialAudioFeedback.play(SpatialAudioCue.CARD_SELECT, azimuthPan = 0.65f)
+              onSelectTransaction(tx)
+            }
             .testTag("xr_tx_card_${tx.id}"),
         ) {
           Row(

@@ -73,6 +73,64 @@ data class FxRatesSnapshot(
   }
 }
 
+data class FxRateHistoryPoint(
+  val date: String,
+  val rate: Double,
+)
+
+data class FxRateSeries(
+  val baseCurrency: String,
+  val quoteCurrency: String,
+  val points: List<FxRateHistoryPoint>,
+  val days: Int,
+) {
+  val startRate: Double? get() = points.firstOrNull()?.rate
+  val endRate: Double? get() = points.lastOrNull()?.rate
+  val minRate: Double? get() = points.minOfOrNull { it.rate }
+  val maxRate: Double? get() = points.maxOfOrNull { it.rate }
+  val deltaPercent: Double?
+    get() {
+      val s = startRate ?: return null
+      val e = endRate ?: return null
+      if (s <= 0.0) return null
+      return ((e - s) / s) * 100.0
+    }
+}
+
+data class FxHistoricalBundle(
+  val baseCurrency: String,
+  val days: Int,
+  val startDate: String,
+  val endDate: String,
+  val seriesByDate: Map<String, Map<String, Double>>,
+) {
+  /** Builds a cross-currency historical series for [fromCurrency]/[toCurrency] from the fetched bundle. */
+  fun buildPairSeries(fromCurrency: String, toCurrency: String): FxRateSeries? {
+    val from = fromCurrency.trim().uppercase(Locale.US)
+    val to = toCurrency.trim().uppercase(Locale.US)
+    val base = baseCurrency.trim().uppercase(Locale.US)
+    if (from == to) return null
+    val points = seriesByDate.entries
+      .sortedBy { it.key }
+      .mapNotNull { (date, dayRates) ->
+        val fromRate = if (from == base) 1.0 else dayRates[from]
+        val toRate = if (to == base) 1.0 else dayRates[to]
+        if (fromRate != null && fromRate > 0.0 && toRate != null && toRate > 0.0) {
+          FxRateHistoryPoint(date = date, rate = toRate / fromRate)
+        } else {
+          null
+        }
+      }
+    if (points.isEmpty()) return null
+    return FxRateSeries(
+      baseCurrency = from,
+      quoteCurrency = to,
+      points = points,
+      days = days,
+    )
+  }
+}
+
 data class FxCurrencyNodeSummary(
   val currencyCode: String,
   val symbol: String,
@@ -232,6 +290,48 @@ object FxRatesParser {
       fetchedAtMs = fetchedAtMs,
     )
   }
+
+  fun parseTimeSeries(json: JSONObject, requestedDays: Int): FxHistoricalBundle {
+    val base = json.optString("base").trim().uppercase(Locale.US)
+    require(ISO_CURRENCY_REGEX.matches(base)) {
+      "Invalid base currency in FX history response."
+    }
+    val startDate = json.optString("start_date").trim()
+    val endDate = json.optString("end_date").trim()
+    val ratesByDateObj = json.optJSONObject("rates") ?: JSONObject()
+    val sortedDates = buildList {
+      val dateKeys = ratesByDateObj.keys()
+      while (dateKeys.hasNext()) {
+        add(dateKeys.next())
+      }
+    }.sorted()
+
+    val parsed = linkedMapOf<String, Map<String, Double>>()
+    sortedDates.forEach { dateStr ->
+      val dayObj = ratesByDateObj.optJSONObject(dateStr) ?: return@forEach
+      val dayRates = linkedMapOf<String, Double>()
+      val currKeys = dayObj.keys()
+      while (currKeys.hasNext()) {
+        val code = currKeys.next().trim().uppercase(Locale.US)
+        if (!ISO_CURRENCY_REGEX.matches(code)) continue
+        val rate = dayObj.optDouble(code, Double.NaN)
+        if (rate.isFinite() && rate > 0.0) {
+          dayRates[code] = rate
+        }
+      }
+      if (dayRates.isNotEmpty()) {
+        parsed[dateStr] = dayRates
+      }
+    }
+
+    return FxHistoricalBundle(
+      baseCurrency = base,
+      days = requestedDays,
+      startDate = startDate,
+      endDate = endDate,
+      seriesByDate = parsed,
+    )
+  }
 }
 
 /**
@@ -291,6 +391,68 @@ class FxRatesClient(
             throw IllegalStateException("Empty FX rates response")
           }
           Result.success(FxRatesParser.parseLatest(JSONObject(body)))
+        }
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  suspend fun fetchHistoricalRates(
+    baseCurrency: String,
+    days: Int = 30,
+    targetCurrencies: Collection<String> = DEFAULT_TARGET_CURRENCIES,
+    todayEpochMs: Long = System.currentTimeMillis(),
+  ): Result<FxHistoricalBundle> {
+    return try {
+      val safeDays = days.coerceIn(7, 90)
+      val validBase = validateIsoCurrency(baseCurrency)
+      val targets = targetCurrencies
+        .map { it.trim().uppercase(Locale.US) }
+        .filter { ISO_CURRENCY_REGEX.matches(it) && it != validBase }
+        .distinct()
+        .sorted()
+
+      val parsedBaseUrl = baseUrl.trim().trimEnd('/').toHttpUrlOrNull()
+        ?: return Result.failure(IllegalArgumentException("Invalid FX rates endpoint URL."))
+      if (!parsedBaseUrl.isHttps) {
+        return Result.failure(IllegalStateException("FX rates endpoint must use HTTPS."))
+      }
+
+      val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        timeZone = java.util.TimeZone.getTimeZone("UTC")
+      }
+      val endStr = fmt.format(java.util.Date(todayEpochMs))
+      val startStr = fmt.format(java.util.Date(todayEpochMs - safeDays * 86_400_000L))
+
+      val url = parsedBaseUrl.newBuilder()
+        .addPathSegments("v1/$startStr..$endStr")
+        .addQueryParameter("from", validBase)
+        .apply {
+          if (targets.isNotEmpty()) {
+            addQueryParameter("to", targets.joinToString(","))
+          }
+        }
+        .build()
+
+      withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+          .url(url)
+          .get()
+          .header("Accept", "application/json")
+          .build()
+
+        client.newCall(request).execute().use { response ->
+          val body = response.body?.string().orEmpty()
+          if (!response.isSuccessful) {
+            throw IllegalStateException("FX history unavailable (HTTP ${response.code})")
+          }
+          if (body.isBlank()) {
+            throw IllegalStateException("Empty FX history response")
+          }
+          Result.success(FxRatesParser.parseTimeSeries(JSONObject(body), safeDays))
         }
       }
     } catch (e: CancellationException) {

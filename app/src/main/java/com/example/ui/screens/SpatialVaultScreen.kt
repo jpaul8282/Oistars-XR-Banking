@@ -68,18 +68,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.audio.SpatialAudioCue
+import com.example.audio.SpatialAudioFeedback
 import com.example.data.model.BankTransaction
 import com.example.data.model.BankingBlock
 import com.example.data.model.BlockSpendingHealth
 import com.example.data.model.BlockStatus
 import com.example.data.model.CurrencyCode
 import com.example.data.model.PayoutDestination
+import com.example.data.model.ScheduledTransfer
 import com.example.data.model.SpendingCapStatus
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.model.UserProfile
 import com.example.data.model.computeBlockSpendingHealth
 import com.example.data.model.formatCents
+import com.example.data.network.FxHistoricalBundle
 import com.example.data.network.FxRatesSnapshot
 import com.example.data.network.IngAccount
 import com.example.data.network.IngBalance
@@ -122,6 +126,10 @@ fun SpatialVaultScreen(
   activeAlerts: List<TreasuryAlert> = emptyList(),
   notificationsEnabled: Boolean = true,
   onRequestNotificationPermission: () -> Unit = {},
+  schedules: List<ScheduledTransfer> = emptyList(),
+  fxHistory7d: FxHistoricalBundle? = null,
+  fxHistory30d: FxHistoricalBundle? = null,
+  isLoadingFxHistory: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   val currency = profile?.currencyEnum ?: CurrencyCode.USD
@@ -484,6 +492,10 @@ fun SpatialVaultScreen(
             fxErrorMessage = fxErrorMessage,
             onRefreshFxRates = onRefreshFxRates,
             onOpenFxConverter = onOpenFxConverter,
+            schedules = schedules,
+            fxHistory7d = fxHistory7d,
+            fxHistory30d = fxHistory30d,
+            isLoadingFxHistory = isLoadingFxHistory,
           )
         }
 
@@ -667,7 +679,10 @@ fun SpatialVaultScreen(
               block = block,
               spendingHealth = blockSpendingHealthMap[block.id],
               isSelected = block.id == selectedBlockId,
-              onSelect = { onSelectBlock(if (block.id == selectedBlockId) null else block.id) },
+              onSelect = {
+                SpatialAudioFeedback.play(SpatialAudioCue.CARD_SELECT)
+                onSelectBlock(if (block.id == selectedBlockId) null else block.id)
+              },
               onEdit = { onOpenEditBlock(block) },
               onDelete = { onDeleteBlock(block) },
             )

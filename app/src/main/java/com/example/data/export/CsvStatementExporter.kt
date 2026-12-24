@@ -29,10 +29,58 @@ enum class VatCategory(
       .divide(divisor, 0, RoundingMode.HALF_UP)
       .longValueExact()
   }
+
+  companion object {
+    fun fromRaw(raw: String?): VatCategory? =
+      raw?.trim()?.uppercase(Locale.US)?.let { name -> entries.firstOrNull { it.name == name } }
+  }
 }
 
+data class QuarterKey(
+  val year: Int,
+  val quarter: Int,
+) : Comparable<QuarterKey> {
+  val label: String get() = "$year Q$quarter"
+
+  override fun compareTo(other: QuarterKey): Int {
+    val y = year.compareTo(other.year)
+    return if (y != 0) y else quarter.compareTo(other.quarter)
+  }
+
+  companion object {
+    fun fromEpochMs(epochMs: Long): QuarterKey {
+      val cal = java.util.Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+        timeInMillis = epochMs
+      }
+      val year = cal.get(java.util.Calendar.YEAR)
+      val quarter = (cal.get(java.util.Calendar.MONTH) / 3) + 1
+      return QuarterKey(year, quarter)
+    }
+  }
+}
+
+data class VatCategorySummary(
+  val category: VatCategory,
+  val transactionCount: Int,
+  val grossCents: Long,
+  val estimatedVatCents: Long,
+)
+
+data class QuarterlyVatSummary(
+  val quarter: QuarterKey,
+  val totalTransactions: Int,
+  val totalGrossCents: Long,
+  val totalEstimatedVatCents: Long,
+  val overrideCount: Int,
+  val breakdowns: List<VatCategorySummary>,
+)
+
 object VatClassifier {
+  fun isManuallyOverridden(tx: BankTransaction): Boolean =
+    VatCategory.fromRaw(tx.vatCategoryOverride) != null
+
   fun inferVatCategory(tx: BankTransaction): VatCategory {
+    VatCategory.fromRaw(tx.vatCategoryOverride)?.let { return it }
     if (tx.txTypeEnum == TransactionType.BLOCK_TRANSFER) return VatCategory.NON_VAT
     val haystack = "${tx.category} ${tx.title} ${tx.note.orEmpty()}".lowercase(Locale.US)
     return when {
@@ -46,6 +94,53 @@ object VatClassifier {
         VatCategory.ZERO_EXEMPT
       else -> VatCategory.STANDARD_21
     }
+  }
+
+  fun quarterFor(tx: BankTransaction, fallbackEpochMs: Long = System.currentTimeMillis()): QuarterKey {
+    val epochMs = tx.createdAt?.toDate()?.time ?: fallbackEpochMs
+    return QuarterKey.fromEpochMs(epochMs)
+  }
+
+  fun availableQuarters(
+    transactions: List<BankTransaction>,
+    nowEpochMs: Long = System.currentTimeMillis(),
+  ): List<QuarterKey> {
+    val current = QuarterKey.fromEpochMs(nowEpochMs)
+    return (transactions.map { quarterFor(it, nowEpochMs) } + current)
+      .distinct()
+      .sortedDescending()
+  }
+
+  fun buildQuarterlySummary(
+    transactions: List<BankTransaction>,
+    quarter: QuarterKey,
+    nowEpochMs: Long = System.currentTimeMillis(),
+  ): QuarterlyVatSummary {
+    val scoped = transactions.filter { quarterFor(it, nowEpochMs) == quarter }
+    val grouped = linkedMapOf<VatCategory, MutableList<BankTransaction>>()
+    VatCategory.entries.forEach { grouped[it] = mutableListOf() }
+    scoped.forEach { tx ->
+      val cat = inferVatCategory(tx)
+      grouped.getOrPut(cat) { mutableListOf() }.add(tx)
+    }
+    val breakdowns = grouped.map { (cat, list) ->
+      val gross = list.sumOf { it.amountCents }
+      val vat = list.sumOf { cat.estimateIncludedVatCents(it.amountCents) }
+      VatCategorySummary(
+        category = cat,
+        transactionCount = list.size,
+        grossCents = gross,
+        estimatedVatCents = vat,
+      )
+    }
+    return QuarterlyVatSummary(
+      quarter = quarter,
+      totalTransactions = scoped.size,
+      totalGrossCents = scoped.sumOf { it.amountCents },
+      totalEstimatedVatCents = breakdowns.sumOf { it.estimatedVatCents },
+      overrideCount = scoped.count { isManuallyOverridden(it) },
+      breakdowns = breakdowns,
+    )
   }
 }
 

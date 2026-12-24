@@ -78,6 +78,9 @@ data class IngReportingUiState(
 data class FxRatesUiState(
   val baseCurrency: String = CurrencyCode.EUR.name,
   val snapshot: FxRatesSnapshot? = null,
+  val history7d: com.example.data.network.FxHistoricalBundle? = null,
+  val history30d: com.example.data.network.FxHistoricalBundle? = null,
+  val isLoadingHistory: Boolean = false,
   val isLoading: Boolean = false,
   val errorMessage: String? = null,
 )
@@ -476,6 +479,21 @@ class OistarsViewModel(
     runAction("Transaction note saved") {
       repository.updateTransactionNote(transactionId, note)
     }
+
+  fun updateTransactionNoteAndVat(
+    transactionId: String,
+    note: String,
+    vatCategoryOverride: String?,
+  ) = runAction(
+    if (vatCategoryOverride == null) "Saved note (VAT set to Auto)" else "Saved note & VAT override",
+  ) {
+    repository.updateTransactionNoteAndVat(
+      transactionId = transactionId,
+      note = note,
+      vatCategoryOverride = vatCategoryOverride,
+      updateVat = true,
+    )
+  }
 
   fun deleteTransaction(transactionId: String) =
     runAction("Transaction removed from history") {
@@ -961,11 +979,12 @@ class OistarsViewModel(
       _fxRatesState.value = _fxRatesState.value.copy(
         baseCurrency = baseCode,
         isLoading = true,
+        isLoadingHistory = true,
         errorMessage = null,
       )
       fxRatesClient.fetchLatestRates(baseCurrency = baseCode, targetCurrencies = targets)
         .onSuccess { snapshot ->
-          _fxRatesState.value = FxRatesUiState(
+          _fxRatesState.value = _fxRatesState.value.copy(
             baseCurrency = baseCode,
             snapshot = snapshot,
             isLoading = false,
@@ -979,6 +998,23 @@ class OistarsViewModel(
             errorMessage = err.localizedMessage ?: "Live FX rates unavailable",
           )
         }
+
+      // Fetch 7d and 30d ECB historical time-series for sparklines
+      val h7 = fxRatesClient.fetchHistoricalRates(
+        baseCurrency = baseCode,
+        days = 7,
+        targetCurrencies = targets,
+      ).getOrNull()
+      val h30 = fxRatesClient.fetchHistoricalRates(
+        baseCurrency = baseCode,
+        days = 30,
+        targetCurrencies = targets,
+      ).getOrNull()
+      _fxRatesState.value = _fxRatesState.value.copy(
+        history7d = h7 ?: _fxRatesState.value.history7d,
+        history30d = h30 ?: _fxRatesState.value.history30d,
+        isLoadingHistory = false,
+      )
     }
   }
 

@@ -84,6 +84,8 @@ import androidx.xr.compose.platform.LocalSession
 import androidx.xr.compose.platform.LocalSpatialCapabilities
 import androidx.xr.scenecore.scene
 import com.example.R
+import com.example.audio.SpatialAudioCue
+import com.example.audio.SpatialAudioFeedback
 import com.example.auth.AuthScreen
 import com.example.auth.AutoLockTimeout
 import com.example.auth.BiometricAuthManager
@@ -215,6 +217,9 @@ private fun OistarsAuthenticatedShell(
       baseCurrency = defaultCurrency,
       extraCurrencies = activeCurrencyCodes,
     )
+  }
+  LaunchedEffect(uid) {
+    SpatialAudioFeedback.syncFromPreferences(context, uid)
   }
 
   // Single Session Unlock with configurable Auto-Lock Timer
@@ -513,6 +518,10 @@ private fun OistarsAuthenticatedShell(
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
           }
         },
+        schedules = schedules,
+        fxHistory7d = fxRatesState.history7d,
+        fxHistory30d = fxRatesState.history30d,
+        isLoadingFxHistory = fxRatesState.isLoadingHistory,
         modifier = contentModifier,
       )
 
@@ -590,10 +599,12 @@ private fun OistarsAuthenticatedShell(
               subtitle = "Confirm identity to release ${tx.title}",
             ) {
               viewModel.settlePendingTransaction(tx.id, TransactionStatus.COMPLETED, tx.remotePayoutId)
+              SpatialAudioFeedback.play(SpatialAudioCue.TX_APPROVE)
             }
           },
           onRejectQueuedPayout = { tx ->
             viewModel.settlePendingTransaction(tx.id, TransactionStatus.CANCELLED, tx.remotePayoutId)
+            SpatialAudioFeedback.play(SpatialAudioCue.TX_BLOCK_OR_REJECT)
           },
           onApproveAllQueuedPayouts = { list ->
             runWithBiometricGuard(
@@ -601,6 +612,7 @@ private fun OistarsAuthenticatedShell(
               subtitle = "Confirm identity to settle all queued payouts",
             ) {
               viewModel.batchApprovePayouts(list)
+              SpatialAudioFeedback.play(SpatialAudioCue.TX_APPROVE)
             }
           },
           onInspectQueuedPayout = { tx -> inspectingTx = tx },
@@ -788,6 +800,10 @@ private fun OistarsAuthenticatedShell(
         fxConverterTo = to
         showFxConverterDialog = true
       },
+      schedules = schedules,
+      fxHistory7d = fxRatesState.history7d,
+      fxHistory30d = fxRatesState.history30d,
+      isLoadingFxHistory = fxRatesState.isLoadingHistory,
       activeCenterContent = activeScreenContent,
     )
   } else {
@@ -1093,6 +1109,7 @@ private fun OistarsAuthenticatedShell(
         note = note,
         recentTransactions = transactions,
         dailyPayoutLimitCents = profile?.dailyPayoutLimitCents ?: 2_500_000L,
+        fxRatesSnapshot = fxRatesState.snapshot,
       )
       AegisSecurityLayer.recordVerdict(
         actionType = txType.name,
@@ -1114,9 +1131,11 @@ private fun OistarsAuthenticatedShell(
           status = status,
           targetAmountCents = targetCents,
         )
+        SpatialAudioFeedback.play(SpatialAudioCue.TX_CONFIRM)
       }
       when (verdict.decision) {
         AegisDecision.BLOCK -> {
+          SpatialAudioFeedback.play(SpatialAudioCue.TX_BLOCK_OR_REJECT)
           scope.launch {
             snackbarHostState.showSnackbar(
               "AEGIS blocked transaction: ${verdict.reasons.firstOrNull() ?: "Security policy triggered"}",
@@ -1180,6 +1199,9 @@ private fun OistarsAuthenticatedShell(
           extraCurrencies = activeCurrencyCodes,
         )
       },
+      history7d = fxRatesState.history7d,
+      history30d = fxRatesState.history30d,
+      isLoadingHistory = fxRatesState.isLoadingHistory,
       onDismiss = { showFxConverterDialog = false },
     )
   }
@@ -1194,6 +1216,7 @@ private fun OistarsAuthenticatedShell(
           subtitle = "Confirm biometric identity to complete pending payout",
         ) {
           viewModel.settlePendingTransaction(tx.id, TransactionStatus.COMPLETED, tx.remotePayoutId)
+          SpatialAudioFeedback.play(SpatialAudioCue.TX_APPROVE)
         }
       },
       onCancelPending = {
@@ -1202,9 +1225,13 @@ private fun OistarsAuthenticatedShell(
           subtitle = "Confirm biometric identity to cancel pending payout",
         ) {
           viewModel.settlePendingTransaction(tx.id, TransactionStatus.CANCELLED, tx.remotePayoutId)
+          SpatialAudioFeedback.play(SpatialAudioCue.TX_BLOCK_OR_REJECT)
         }
       },
       onSaveNote = { newNote -> viewModel.updateTransactionNote(tx.id, newNote) },
+      onSaveNoteAndVat = { newNote, vatOverride ->
+        viewModel.updateTransactionNoteAndVat(tx.id, newNote, vatOverride)
+      },
       onDelete = { viewModel.deleteTransaction(tx.id) },
       onReconcile = if (viewModel.isBackendConfigured) {
         { viewModel.reconcilePendingTransaction(tx) }

@@ -1358,17 +1358,33 @@ class OistarsRepository(
     }
   }
 
-  suspend fun updateTransactionNote(transactionId: String, note: String): Result<Unit> {
+  suspend fun updateTransactionNote(transactionId: String, note: String): Result<Unit> =
+    updateTransactionNoteAndVat(transactionId = transactionId, note = note, vatCategoryOverride = null, updateVat = false)
+
+  suspend fun updateTransactionNoteAndVat(
+    transactionId: String,
+    note: String,
+    vatCategoryOverride: String?,
+    updateVat: Boolean = true,
+  ): Result<Unit> {
     var docPath = "users/unauthenticated/transactions/$transactionId"
     return try {
       val uid = requireUserId()
       require(transactionId.isNotBlank()) { "Transaction ID is required." }
       val cleanNote = note.trim().take(200)
+      val safeVat = vatCategoryOverride?.trim()?.uppercase()?.takeIf {
+        it in setOf("STANDARD_21", "REDUCED_9", "ZERO_EXEMPT", "REVERSE_CHARGE", "NON_VAT")
+      }
       val docRef = db.collection("users").document(uid).collection("transactions").document(transactionId)
       docPath = docRef.path
-      docRef.update(
-        mapOf("note" to cleanNote, "updatedAt" to FieldValue.serverTimestamp()),
-      ).await()
+      val updates = mutableMapOf<String, Any?>(
+        "note" to cleanNote,
+        "updatedAt" to FieldValue.serverTimestamp(),
+      )
+      if (updateVat) {
+        updates["vatCategoryOverride"] = safeVat
+      }
+      docRef.update(updates).await()
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e

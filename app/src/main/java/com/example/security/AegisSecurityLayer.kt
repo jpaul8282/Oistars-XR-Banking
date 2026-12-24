@@ -11,6 +11,7 @@ import com.example.data.model.SensitiveInputValidator
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.model.VerificationStatus
+import com.example.data.network.FxRatesSnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,6 +72,7 @@ object AegisSecurityLayer {
   private const val MAX_AUDIT_EVENTS = 25
   private const val BURST_WINDOW_MS = 5 * 60 * 1000L
   private const val DAY_WINDOW_MS = 24 * 60 * 60 * 1000L
+  const val LARGE_FX_TRANSFER_EUR_CENTS = 50_000L // €500.00 equivalent
 
   private val unsafeMarkupOrScriptPattern = Regex(
     """<\s*script|javascript:|data:text/html|\bon\w+\s*=|http://(?!10\.0\.2\.2|localhost|127\.0\.0\.1)""",
@@ -156,10 +158,12 @@ object AegisSecurityLayer {
     recentTransactions: List<BankTransaction>,
     dailyPayoutLimitCents: Long,
     nowEpochMs: Long = System.currentTimeMillis(),
+    fxRatesSnapshot: FxRatesSnapshot? = null,
   ): AegisVerdict {
     val reasons = mutableListOf<String>()
     var riskScore = 5
     var hardBlock = false
+    var forceChallenge = false
 
     // 1. Data-Loss Prevention & Injection Shield
     val textFields = listOfNotNull(title, note, destination?.label, destination?.routingHint)
@@ -225,10 +229,34 @@ object AegisSecurityLayer {
       }
     }
 
+    // 6. Cross-Currency FX Block Transfer Biometric Step-Up (> €500 equivalent)
+    val isCrossCurrencyTransfer = txType == TransactionType.BLOCK_TRANSFER &&
+      sourceBlock != null &&
+      targetBlock != null &&
+      sourceBlock.currencyEnum != targetBlock.currencyEnum
+    if (isCrossCurrencyTransfer) {
+      val srcCode = sourceBlock.currencyEnum.name
+      val eurEquivalentCents = if (srcCode == "EUR") {
+        amountCents
+      } else {
+        fxRatesSnapshot?.convertBetweenCents(amountCents, srcCode, "EUR")
+      }
+      if (eurEquivalentCents == null || eurEquivalentCents > LARGE_FX_TRANSFER_EUR_CENTS) {
+        forceChallenge = true
+        riskScore += 35
+        reasons += if (eurEquivalentCents == null) {
+          "Cross-currency FX transfer ($srcCode→${targetBlock.currencyEnum.name}) cannot verify €500 threshold — biometric step-up required."
+        } else {
+          val eurFormatted = String.format(Locale.US, "€%.2f", eurEquivalentCents / 100.0)
+          "Cross-currency FX transfer ($eurFormatted) exceeds €500.00 threshold — biometric step-up required."
+        }
+      }
+    }
+
     val boundedScore = riskScore.coerceIn(0, 100)
     val decision = when {
       hardBlock -> AegisDecision.BLOCK
-      boundedScore >= 35 || isOutflow -> AegisDecision.CHALLENGE
+      forceChallenge || boundedScore >= 35 || isOutflow -> AegisDecision.CHALLENGE
       else -> AegisDecision.ALLOW
     }
     if (reasons.isEmpty()) {

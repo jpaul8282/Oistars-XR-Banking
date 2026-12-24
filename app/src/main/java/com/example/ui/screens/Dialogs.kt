@@ -52,6 +52,8 @@ import com.example.data.model.PayoutRailType
 import com.example.data.model.SensitiveInputValidator
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
+import com.example.data.export.VatCategory
+import com.example.data.export.VatClassifier
 import com.example.data.model.formatCents
 import com.example.data.network.FxRatesSnapshot
 import java.util.Locale
@@ -1233,14 +1235,24 @@ fun TransactionDetailDialog(
   onSaveNote: (String) -> Unit,
   onDelete: () -> Unit,
   onReconcile: (() -> Unit)? = null,
+  onSaveNoteAndVat: ((note: String, vatCategoryOverride: String?) -> Unit)? = null,
 ) {
   var noteText by remember(tx) { mutableStateOf(tx.note.orEmpty()) }
+  var selectedVatOverride by remember(tx) {
+    mutableStateOf(VatCategory.fromRaw(tx.vatCategoryOverride))
+  }
+  val inferredVat = remember(tx, selectedVatOverride) {
+    selectedVatOverride ?: VatClassifier.inferVatCategory(tx.copy(vatCategoryOverride = null))
+  }
 
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text(tx.title, style = MaterialTheme.typography.headlineSmall) },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
         Text(
           text = formatCents(tx.amountCents, tx.currencyEnum),
           style = MaterialTheme.typography.displayLarge,
@@ -1258,6 +1270,38 @@ fun TransactionDetailDialog(
           Text("Destination: $it", style = MaterialTheme.typography.bodyMedium)
         }
         Text("Category: ${tx.category}", style = MaterialTheme.typography.bodyMedium)
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Text(
+            text = if (selectedVatOverride == null) {
+              "VAT Category (Auto: ${inferredVat.label})"
+            } else {
+              "VAT Category (Manual: ${selectedVatOverride!!.label})"
+            },
+            style = MaterialTheme.typography.labelLarge,
+          )
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            FilterChip(
+              selected = selectedVatOverride == null,
+              onClick = { selectedVatOverride = null },
+              label = { Text("Auto") },
+              modifier = Modifier.height(48.dp).testTag("vat_override_auto"),
+            )
+            VatCategory.entries.forEach { cat ->
+              FilterChip(
+                selected = selectedVatOverride == cat,
+                onClick = { selectedVatOverride = cat },
+                label = { Text(cat.label) },
+                modifier = Modifier
+                  .height(48.dp)
+                  .testTag("vat_override_${cat.name.lowercase(Locale.US)}"),
+              )
+            }
+          }
+        }
 
         Spacer(modifier = Modifier.height(4.dp))
         OutlinedTextField(
@@ -1286,11 +1330,18 @@ fun TransactionDetailDialog(
       }
     },
     confirmButton = {
-      Button(onClick = {
-        onSaveNote(noteText)
-        onDismiss()
-      }) {
-        Text("Save Note")
+      Button(
+        onClick = {
+          if (onSaveNoteAndVat != null) {
+            onSaveNoteAndVat(noteText, selectedVatOverride?.name)
+          } else {
+            onSaveNote(noteText)
+          }
+          onDismiss()
+        },
+        modifier = Modifier.height(48.dp).testTag("save_tx_detail_button"),
+      ) {
+        Text(if (onSaveNoteAndVat != null) "Save" else "Save Note")
       }
     },
     dismissButton = {

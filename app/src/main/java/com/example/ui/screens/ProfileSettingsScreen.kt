@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -82,6 +83,9 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
+import com.example.audio.SpatialAudioCue
+import com.example.audio.SpatialAudioFeedback
+import com.example.audio.SpatialAudioPreferences
 import com.example.auth.AutoLockTimeout
 import com.example.auth.BiometricAuthManager
 import com.example.auth.PinCredentialManager
@@ -182,6 +186,9 @@ fun ProfileSettingsScreen(
   }
   var spatialGrid by remember(profile) {
     mutableStateOf(profile?.spatialGridEnabled ?: true)
+  }
+  var spatialAudioEnabled by remember(userId) {
+    mutableStateOf(SpatialAudioPreferences.isEnabled(context, userId))
   }
   var biometricGate by remember(profile) {
     mutableStateOf(profile?.biometricGateEnabled ?: true)
@@ -558,6 +565,40 @@ fun ProfileSettingsScreen(
             checked = spatialGrid,
             onCheckedChange = { spatialGrid = it },
           )
+          SettingToggleRow(
+            title = "Spatial Audio Feedback",
+            subtitle = "Subtle stereo-panned cues for XR cards and transaction confirmations",
+            checked = spatialAudioEnabled,
+            onCheckedChange = { enabled ->
+              spatialAudioEnabled = enabled
+              SpatialAudioPreferences.setEnabled(context, userId, enabled)
+              SpatialAudioFeedback.setEnabled(enabled)
+              if (enabled) {
+                SpatialAudioFeedback.play(SpatialAudioCue.LAYER_TOGGLE)
+              }
+            },
+            switchTestTag = "spatial_audio_switch",
+          )
+          OutlinedButton(
+            onClick = {
+              SpatialAudioFeedback.play(
+                cue = SpatialAudioCue.TX_CONFIRM,
+                azimuthPan = 0f,
+                forcePlay = true,
+              )
+            },
+            modifier = Modifier
+              .height(48.dp)
+              .testTag("spatial_audio_preview_button"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Preview Spatial Cue")
+          }
           SettingToggleRow(
             title = "Biometric Payout Gate",
             subtitle = "Require device verification before settling large payouts",
@@ -991,6 +1032,7 @@ private fun SettingToggleRow(
   subtitle: String,
   checked: Boolean,
   onCheckedChange: (Boolean) -> Unit,
+  switchTestTag: String? = null,
 ) {
   Row(
     modifier = Modifier.fillMaxWidth(),
@@ -1001,7 +1043,11 @@ private fun SettingToggleRow(
       Text(title, style = MaterialTheme.typography.titleSmall)
       Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    Switch(checked = checked, onCheckedChange = onCheckedChange)
+    Switch(
+      checked = checked,
+      onCheckedChange = onCheckedChange,
+      modifier = if (switchTestTag != null) Modifier.testTag(switchTestTag) else Modifier,
+    )
   }
 }
 

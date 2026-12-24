@@ -68,6 +68,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import com.example.data.export.CsvStatementExporter
+import com.example.data.export.QuarterKey
+import com.example.data.export.QuarterlyVatSummary
 import com.example.data.export.VatCategory
 import com.example.data.export.VatClassifier
 import com.example.ui.state.UiState
@@ -141,6 +143,15 @@ fun TransactionHistoryScreen(
 
     is UiState.Success -> {
       val allTransactions = transactionsState.data
+      val availableQuarters = remember(allTransactions) {
+        VatClassifier.availableQuarters(allTransactions)
+      }
+      var selectedQuarter by remember(availableQuarters) {
+        mutableStateOf(availableQuarters.firstOrNull() ?: QuarterKey.fromEpochMs(System.currentTimeMillis()))
+      }
+      val quarterlyVat = remember(allTransactions, selectedQuarter) {
+        VatClassifier.buildQuarterlySummary(allTransactions, selectedQuarter)
+      }
       val filtered = remember(allTransactions, searchQuery, selectedTypeFilter, selectedVatFilter, selectedCategoryFilter) {
         allTransactions.filter { tx ->
           val matchesType = selectedTypeFilter == null || tx.txTypeEnum == selectedTypeFilter
@@ -223,6 +234,20 @@ fun TransactionHistoryScreen(
               }
             }
           }
+        }
+
+        item {
+          QuarterlyVatSummaryCard(
+            availableQuarters = availableQuarters,
+            selectedQuarter = selectedQuarter,
+            summary = quarterlyVat,
+            defaultCurrency = defaultCurrency,
+            activeVatFilter = selectedVatFilter,
+            onSelectQuarter = { selectedQuarter = it },
+            onSelectVatCategory = { cat ->
+              selectedVatFilter = if (selectedVatFilter == cat) null else cat
+            },
+          )
         }
 
         if (show3dChart) {
@@ -430,9 +455,10 @@ private fun TransactionLedgerCard(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
-        val vatLabel = VatClassifier.inferVatCategory(tx).label
+        val vatCat = VatClassifier.inferVatCategory(tx)
+        val vatTag = if (VatClassifier.isManuallyOverridden(tx)) "${vatCat.label} · Manual" else vatCat.label
         Text(
-          text = "${tx.referenceCode} • $dateLabel • $vatLabel",
+          text = "${tx.referenceCode} • $dateLabel • $vatTag",
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -459,6 +485,115 @@ private fun TransactionLedgerCard(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
           )
         }
+      }
+    }
+  }
+}
+
+@Composable
+private fun QuarterlyVatSummaryCard(
+  availableQuarters: List<QuarterKey>,
+  selectedQuarter: QuarterKey,
+  summary: QuarterlyVatSummary,
+  defaultCurrency: CurrencyCode,
+  activeVatFilter: VatCategory?,
+  onSelectQuarter: (QuarterKey) -> Unit,
+  onSelectVatCategory: (VatCategory) -> Unit,
+) {
+  Surface(
+    shape = MaterialTheme.shapes.large,
+    color = MaterialTheme.colorScheme.surfaceContainer,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("quarterly_vat_summary_card"),
+  ) {
+    Column(
+      modifier = Modifier.padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "Quarterly VAT Summary (${selectedQuarter.label})",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Text(
+            text = "${summary.totalTransactions} entries • ${summary.overrideCount} manual override(s)",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Column(horizontalAlignment = Alignment.End) {
+          Text(
+            text = "Est. VAT",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = formatCents(summary.totalEstimatedVatCents, defaultCurrency),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
+      }
+
+      if (availableQuarters.size > 1) {
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          availableQuarters.take(6).forEach { q ->
+            FilterChip(
+              selected = q == selectedQuarter,
+              onClick = { onSelectQuarter(q) },
+              label = { Text(q.label) },
+              modifier = Modifier
+                .height(48.dp)
+                .testTag("vat_quarter_${q.year}_q${q.quarter}"),
+            )
+          }
+        }
+      }
+
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        summary.breakdowns.filter { it.transactionCount > 0 }.forEach { item ->
+          val isSelected = activeVatFilter == item.category
+          FilterChip(
+            selected = isSelected,
+            onClick = { onSelectVatCategory(item.category) },
+            label = {
+              Text("${item.category.label}: ${formatCents(item.estimatedVatCents, defaultCurrency)} (${item.transactionCount})")
+            },
+            modifier = Modifier
+              .height(48.dp)
+              .testTag("vat_summary_chip_${item.category.name.lowercase(Locale.US)}"),
+          )
+        }
+      }
+      if (summary.totalTransactions == 0) {
+        Text(
+          text = "No transactions recorded in ${selectedQuarter.label}.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      } else {
+        Text(
+          text = "Gross volume: ${formatCents(summary.totalGrossCents, defaultCurrency)} — tap any transaction to override its VAT rate.",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
       }
     }
   }
