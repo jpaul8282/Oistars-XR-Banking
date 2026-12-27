@@ -78,6 +78,7 @@ import com.example.data.model.ScheduledTransfer
 import com.example.data.model.SensitiveInputValidator
 import com.example.data.model.VerificationStatus
 import com.example.data.network.IngStatementFormat
+import com.example.data.network.IngTransaction
 import com.example.ui.state.IngReportingUiState
 import com.example.ui.state.UiState
 
@@ -133,6 +134,8 @@ fun PayoutDestinationsScreen(
   onToggleScheduleStatus: (ScheduledTransfer) -> Unit = {},
   onRunScheduleNow: (ScheduledTransfer) -> Unit = {},
   onDeleteSchedule: (ScheduledTransfer) -> Unit = {},
+  onEditSchedule: (ScheduledTransfer) -> Unit = {},
+  onSkipScheduleNext: (ScheduledTransfer) -> Unit = {},
   ingReportingState: IngReportingUiState = IngReportingUiState(),
   onSyncIngAccounts: () -> Unit = {},
   onSelectIngAccount: (String) -> Unit = {},
@@ -145,6 +148,10 @@ fun PayoutDestinationsScreen(
   onRefreshIngOAuth: () -> Unit = {},
   onDisconnectIngOAuth: () -> Unit = {},
   onReconcileIngAccount: (String) -> Unit = {},
+  ledgerTransactions: List<BankTransaction> = emptyList(),
+  onConfirmReconciliationMatch: (ingTxId: String, ledgerTxId: String) -> Unit = { _, _ -> },
+  onUnlinkReconciliationMatch: (ledgerTxId: String) -> Unit = {},
+  onImportSingleIngTransaction: (IngTransaction) -> Unit = {},
   externalTab: PayoutWorkspaceTab? = null,
   onTabSelected: (PayoutWorkspaceTab) -> Unit = {},
   modifier: Modifier = Modifier,
@@ -250,6 +257,8 @@ fun PayoutDestinationsScreen(
               onToggleStatus = onToggleScheduleStatus,
               onRunNow = onRunScheduleNow,
               onDelete = onDeleteSchedule,
+              onEdit = onEditSchedule,
+              onSkipNext = onSkipScheduleNext,
             )
           }
           return@LazyColumn
@@ -271,6 +280,10 @@ fun PayoutDestinationsScreen(
               onRefreshOAuth = onRefreshIngOAuth,
               onDisconnectOAuth = onDisconnectIngOAuth,
               onReconcileAccount = onReconcileIngAccount,
+              ledgerTransactions = ledgerTransactions,
+              onConfirmReconciliationMatch = onConfirmReconciliationMatch,
+              onUnlinkReconciliationMatch = onUnlinkReconciliationMatch,
+              onImportSingleIngTransaction = onImportSingleIngTransaction,
             )
           }
           return@LazyColumn

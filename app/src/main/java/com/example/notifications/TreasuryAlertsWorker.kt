@@ -13,11 +13,16 @@ import androidx.work.WorkerParameters
 import com.example.data.model.BankTransaction
 import com.example.data.model.BankingBlock
 import com.example.data.model.CurrencyCode
+import com.example.data.model.ScheduleAutomation
 import com.example.data.model.ScheduledTransfer
+import com.example.data.model.TransactionStatus
+import com.example.data.model.TransactionType
 import com.example.data.model.UserProfile
+import com.example.data.model.generateReferenceCode
 import com.example.data.network.FxRatesClient
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.tasks.await
 import java.util.concurrent.TimeUnit
@@ -54,6 +59,49 @@ class TreasuryAlertsWorker(
         .toObjects(BankTransaction::class.java)
       val schedules = userDoc.collection("scheduled_transfers").get().await()
         .toObjects(ScheduledTransfer::class.java)
+
+      // Safely queue due auto-execute payouts that require approval
+      val nowMs = System.currentTimeMillis()
+      val dueToQueue = ScheduleAutomation.findDueAutoExecutableSchedules(schedules, nowMs)
+        .filter { it.requiresApproval && it.txTypeEnum == TransactionType.PAYOUT }
+      val queuedTxAdditions = mutableListOf<BankTransaction>()
+      for (sched in dueToQueue) {
+        runCatching {
+          val txRef = userDoc.collection("transactions").document()
+          val schedRef = userDoc.collection("scheduled_transfers").document(sched.id)
+          val nextRun = sched.frequencyEnum.nextRunAfter(maxOf(nowMs, sched.nextRunEpochMs))
+          val batch = db.batch()
+          val payload = mapOf(
+            "title" to sched.title.take(80),
+            "txType" to TransactionType.PAYOUT.name,
+            "amountCents" to sched.amountCents,
+            "currency" to sched.currencyEnum.name,
+            "sourceBlockId" to sched.sourceBlockId,
+            "sourceBlockName" to sched.sourceBlockName,
+            "destinationId" to sched.destinationId,
+            "destinationLabel" to sched.destinationLabel,
+            "category" to sched.category.ifBlank { "Recurring" }.take(40),
+            "note" to "Auto-queued ${sched.frequencyEnum.label}".take(200),
+            "status" to TransactionStatus.PENDING.name,
+            "referenceCode" to generateReferenceCode(),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ).filterValues { it != null }
+          batch.set(txRef, payload)
+          batch.update(
+            schedRef,
+            mapOf(
+              "lastRunEpochMs" to nowMs,
+              "nextRunEpochMs" to nextRun,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+          )
+          batch.commit().await()
+          queuedTxAdditions += BankTransaction(id = txRef.id, title = sched.title)
+        }.onFailure { err ->
+          Log.w(TAG, "Failed to auto-queue schedule ${sched.id}", err)
+        }
+      }
 
       val fxAlerts = FxRateAlertStore.loadAlerts(applicationContext, uid)
       val fxSnapshot = if (fxAlerts.isNotEmpty()) {

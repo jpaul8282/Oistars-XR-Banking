@@ -4,9 +4,13 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import android.view.View
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.cos
@@ -30,13 +34,20 @@ data class SpatialAudioEvent(
   val timestampMs: Long,
 )
 
+data class SpatialHapticEvent(
+  val cue: SpatialAudioCue,
+  val hapticConstant: Int,
+  val timestampMs: Long,
+)
+
 /**
- * Per-user local preference store for spatial audio feedback.
- * Stored locally (device-specific audio output preference, never blocks offline use).
+ * Per-user local preference store for spatial audio feedback and synchronized haptics.
+ * Stored locally (device-specific audio/tactile output preference, never blocks offline use).
  */
 object SpatialAudioPreferences {
   private const val PREFS_NAME = "oistars_spatial_audio_prefs"
   private const val KEY_ENABLED_PREFIX = "enabled_"
+  private const val KEY_HAPTICS_ENABLED_PREFIX = "haptics_enabled_"
 
   fun isEnabled(context: Context, userId: String? = null): Boolean {
     val key = KEY_ENABLED_PREFIX + (userId?.takeIf { it.isNotBlank() } ?: "default")
@@ -46,6 +57,20 @@ object SpatialAudioPreferences {
 
   fun setEnabled(context: Context, userId: String? = null, enabled: Boolean) {
     val key = KEY_ENABLED_PREFIX + (userId?.takeIf { it.isNotBlank() } ?: "default")
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putBoolean(key, enabled)
+      .apply()
+  }
+
+  fun isHapticsEnabled(context: Context, userId: String? = null): Boolean {
+    val key = KEY_HAPTICS_ENABLED_PREFIX + (userId?.takeIf { it.isNotBlank() } ?: "default")
+    return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getBoolean(key, true)
+  }
+
+  fun setHapticsEnabled(context: Context, userId: String? = null, enabled: Boolean) {
+    val key = KEY_HAPTICS_ENABLED_PREFIX + (userId?.takeIf { it.isNotBlank() } ?: "default")
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .edit()
       .putBoolean(key, enabled)
@@ -151,10 +176,19 @@ object SpatialAudioFeedback {
   private var enabled: Boolean = true
 
   @Volatile
+  private var hapticsEnabled: Boolean = true
+
+  @Volatile
+  private var hostViewRef: WeakReference<View>? = null
+
+  @Volatile
   private var lastPlayedMs: Long = 0L
 
   private val _lastEvent = MutableStateFlow<SpatialAudioEvent?>(null)
   val lastEvent: StateFlow<SpatialAudioEvent?> = _lastEvent.asStateFlow()
+
+  private val _lastHapticEvent = MutableStateFlow<SpatialHapticEvent?>(null)
+  val lastHapticEvent: StateFlow<SpatialHapticEvent?> = _lastHapticEvent.asStateFlow()
 
   fun isEnabled(): Boolean = enabled
 
@@ -162,13 +196,46 @@ object SpatialAudioFeedback {
     enabled = value
   }
 
+  fun isHapticsEnabled(): Boolean = hapticsEnabled
+
+  fun setHapticsEnabled(value: Boolean) {
+    hapticsEnabled = value
+  }
+
+  fun attachHostView(view: View?) {
+    hostViewRef = view?.let { WeakReference(it) }
+  }
+
   fun syncFromPreferences(context: Context, userId: String? = null) {
     enabled = SpatialAudioPreferences.isEnabled(context, userId)
+    hapticsEnabled = SpatialAudioPreferences.isHapticsEnabled(context, userId)
   }
 
   fun clearHistoryForTest() {
     _lastEvent.value = null
+    _lastHapticEvent.value = null
     lastPlayedMs = 0L
+  }
+
+  fun hapticConstantForCue(cue: SpatialAudioCue): Int = when (cue) {
+    SpatialAudioCue.CARD_SELECT -> HapticFeedbackConstants.CLOCK_TICK
+    SpatialAudioCue.PANEL_FOCUS -> HapticFeedbackConstants.CONTEXT_CLICK
+    SpatialAudioCue.LAYER_TOGGLE -> HapticFeedbackConstants.VIRTUAL_KEY
+    SpatialAudioCue.TX_CONFIRM -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      HapticFeedbackConstants.CONFIRM
+    } else {
+      HapticFeedbackConstants.LONG_PRESS
+    }
+    SpatialAudioCue.TX_APPROVE -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      HapticFeedbackConstants.CONFIRM
+    } else {
+      HapticFeedbackConstants.LONG_PRESS
+    }
+    SpatialAudioCue.TX_BLOCK_OR_REJECT -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      HapticFeedbackConstants.REJECT
+    } else {
+      HapticFeedbackConstants.LONG_PRESS
+    }
   }
 
   fun play(
@@ -176,20 +243,46 @@ object SpatialAudioFeedback {
     azimuthPan: Float = 0f,
     forcePlay: Boolean = false,
   ) {
-    if (!forcePlay && !enabled) return
+    val shouldPlayAudio = forcePlay || enabled
+    val shouldPlayHaptic = forcePlay || hapticsEnabled
+    if (!shouldPlayAudio && !shouldPlayHaptic) return
+
     val now = System.currentTimeMillis()
     if (!forcePlay && (now - lastPlayedMs) < MIN_CUE_INTERVAL_MS) return
     lastPlayedMs = now
 
-    val clampedPan = azimuthPan.coerceIn(-1f, 1f)
-    _lastEvent.value = SpatialAudioEvent(
-      cue = cue,
-      azimuthPan = clampedPan,
-      timestampMs = now,
-    )
+    if (shouldPlayHaptic) {
+      val hapticConstant = hapticConstantForCue(cue)
+      _lastHapticEvent.value = SpatialHapticEvent(
+        cue = cue,
+        hapticConstant = hapticConstant,
+        timestampMs = now,
+      )
+      dispatchHapticSafely(hapticConstant)
+    }
 
-    audioExecutor.execute {
-      playPcmSafely(cue, clampedPan)
+    if (shouldPlayAudio) {
+      val clampedPan = azimuthPan.coerceIn(-1f, 1f)
+      _lastEvent.value = SpatialAudioEvent(
+        cue = cue,
+        azimuthPan = clampedPan,
+        timestampMs = now,
+      )
+
+      audioExecutor.execute {
+        playPcmSafely(cue, clampedPan)
+      }
+    }
+  }
+
+  private fun dispatchHapticSafely(hapticConstant: Int) {
+    val view = hostViewRef?.get() ?: return
+    runCatching {
+      view.post {
+        runCatching {
+          view.performHapticFeedback(hapticConstant)
+        }
+      }
     }
   }
 

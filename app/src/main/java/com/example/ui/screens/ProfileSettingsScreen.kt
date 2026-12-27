@@ -190,6 +190,9 @@ fun ProfileSettingsScreen(
   var spatialAudioEnabled by remember(userId) {
     mutableStateOf(SpatialAudioPreferences.isEnabled(context, userId))
   }
+  var spatialHapticsEnabled by remember(userId) {
+    mutableStateOf(SpatialAudioPreferences.isHapticsEnabled(context, userId))
+  }
   var biometricGate by remember(profile) {
     mutableStateOf(profile?.biometricGateEnabled ?: true)
   }
@@ -578,6 +581,20 @@ fun ProfileSettingsScreen(
               }
             },
             switchTestTag = "spatial_audio_switch",
+          )
+          SettingToggleRow(
+            title = "Synchronized Haptics",
+            subtitle = "Tactile pulse confirmation matched to spatial audio and XR card taps",
+            checked = spatialHapticsEnabled,
+            onCheckedChange = { enabled ->
+              spatialHapticsEnabled = enabled
+              SpatialAudioPreferences.setHapticsEnabled(context, userId, enabled)
+              SpatialAudioFeedback.setHapticsEnabled(enabled)
+              if (enabled) {
+                SpatialAudioFeedback.play(SpatialAudioCue.LAYER_TOGGLE)
+              }
+            },
+            switchTestTag = "spatial_haptics_switch",
           )
           OutlinedButton(
             onClick = {

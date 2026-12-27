@@ -20,6 +20,7 @@ import com.example.data.model.IbanDetails
 import com.example.data.model.IbanValidator
 import com.example.data.model.PayoutDestination
 import com.example.data.model.PayoutRailType
+import com.example.data.model.ScheduleAutomation
 import com.example.data.model.ScheduleFrequency
 import com.example.data.model.ScheduleStatus
 import com.example.data.model.ScheduledTransfer
@@ -312,6 +313,159 @@ class OistarsRepository(
         if (cleanEntity != null) updatePayload["businessEntity"] = cleanEntity
         docRef.update(updatePayload).await()
       }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updateScheduledTransfer(
+    scheduleId: String,
+    title: String,
+    txType: TransactionType,
+    amountCents: Long,
+    currency: CurrencyCode,
+    frequency: ScheduleFrequency,
+    sourceBlock: BankingBlock?,
+    targetBlock: BankingBlock? = null,
+    destination: PayoutDestination? = null,
+    beneficiaryName: String? = null,
+    category: String = "Recurring",
+    note: String? = null,
+    nextRunEpochMs: Long,
+    status: ScheduleStatus,
+    requiresApproval: Boolean,
+    autoExecuteEnabled: Boolean,
+  ): Result<Unit> {
+    var docPath = "users/unauthenticated/scheduled_transfers/$scheduleId"
+    return try {
+      val uid = requireUserId()
+      require(scheduleId.isNotBlank()) { "Schedule ID is required." }
+      val cleanTitle = title.trim().take(80)
+      val cleanCategory = category.trim().ifBlank { "Recurring" }.take(40)
+      val cleanNote = note?.trim()?.take(200)?.takeIf { it.isNotEmpty() }
+      val cleanBeneficiary = beneficiaryName?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
+      require(cleanTitle.isNotEmpty()) { "Schedule title is required." }
+      require(amountCents in 1L..100_000_000_00L) { "Amount must be greater than zero." }
+      require(
+        !SensitiveInputValidator.containsDisallowedSensitiveData(cleanTitle) &&
+          !SensitiveInputValidator.containsDisallowedSensitiveData(cleanNote) &&
+          !SensitiveInputValidator.containsDisallowedSensitiveData(cleanBeneficiary),
+      ) {
+        "Sensitive PAN, CVC, IBAN, or secret keys cannot be stored in schedules."
+      }
+      val docRef = db.collection("users").document(uid).collection("scheduled_transfers").document(scheduleId)
+      docPath = docRef.path
+      val updates = mapOf<String, Any?>(
+        "title" to cleanTitle,
+        "txType" to txType.name,
+        "amountCents" to amountCents,
+        "currency" to currency.name,
+        "frequency" to frequency.name,
+        "sourceBlockId" to sourceBlock?.id?.takeIf { it.isNotBlank() },
+        "sourceBlockName" to sourceBlock?.blockName?.take(60)?.takeIf { it.isNotBlank() },
+        "targetBlockId" to targetBlock?.id?.takeIf { it.isNotBlank() },
+        "targetBlockName" to targetBlock?.blockName?.take(60)?.takeIf { it.isNotBlank() },
+        "destinationId" to destination?.id?.takeIf { it.isNotBlank() },
+        "destinationLabel" to destination?.label?.take(60)?.takeIf { it.isNotBlank() },
+        "beneficiaryName" to cleanBeneficiary,
+        "category" to cleanCategory,
+        "note" to cleanNote,
+        "nextRunEpochMs" to nextRunEpochMs.coerceAtLeast(1_000_000_000_000L),
+        "status" to status.name,
+        "requiresApproval" to requiresApproval,
+        "autoExecuteEnabled" to autoExecuteEnabled,
+        "updatedAt" to FieldValue.serverTimestamp(),
+      )
+      docRef.update(updates).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun skipNextScheduledOccurrence(
+    schedule: ScheduledTransfer,
+    nowEpochMs: Long = System.currentTimeMillis(),
+  ): Result<Long> {
+    var docPath = "users/unauthenticated/scheduled_transfers/${schedule.id}"
+    return try {
+      val uid = requireUserId()
+      require(schedule.id.isNotBlank()) { "Schedule ID is required." }
+      val nextRun = ScheduleAutomation.computeNextRunAfterSkip(schedule, nowEpochMs)
+      val nextSkipped = (schedule.skippedCount + 1L).coerceAtMost(100_000L)
+      val docRef = db.collection("users").document(uid).collection("scheduled_transfers").document(schedule.id)
+      docPath = docRef.path
+      docRef.update(
+        mapOf(
+          "nextRunEpochMs" to nextRun,
+          "skippedCount" to nextSkipped,
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      ).await()
+      Result.success(nextRun)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updateTransactionReconciliationLink(
+    transactionId: String,
+    ingTransactionId: String?,
+    reconciledAtEpochMs: Long? = if (ingTransactionId != null) System.currentTimeMillis() else null,
+  ): Result<Unit> {
+    var docPath = "users/unauthenticated/transactions/$transactionId"
+    return try {
+      val uid = requireUserId()
+      require(transactionId.isNotBlank()) { "Transaction ID is required." }
+      val cleanIngId = ingTransactionId?.trim()?.take(128)?.takeIf { it.isNotEmpty() }
+      val docRef = db.collection("users").document(uid).collection("transactions").document(transactionId)
+      docPath = docRef.path
+      docRef.update(
+        mapOf(
+          "reconciledIngTxId" to cleanIngId,
+          "reconciledAtEpochMs" to if (cleanIngId != null) reconciledAtEpochMs else null,
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      ).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updateTransactionReceiptAttachment(
+    transactionId: String,
+    receiptAttachmentId: String?,
+    receiptFileName: String?,
+  ): Result<Unit> {
+    var docPath = "users/unauthenticated/transactions/$transactionId"
+    return try {
+      val uid = requireUserId()
+      require(transactionId.isNotBlank()) { "Transaction ID is required." }
+      val cleanId = receiptAttachmentId?.trim()?.take(128)?.takeIf { it.isNotEmpty() }
+      val cleanName = receiptFileName?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
+      val docRef = db.collection("users").document(uid).collection("transactions").document(transactionId)
+      docPath = docRef.path
+      docRef.update(
+        mapOf(
+          "receiptAttachmentId" to cleanId,
+          "receiptFileName" to if (cleanId != null) cleanName else null,
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
+      ).await()
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -1613,6 +1767,7 @@ class OistarsRepository(
     note: String? = null,
     firstRunEpochMs: Long,
     requiresApproval: Boolean = true,
+    autoExecuteEnabled: Boolean = false,
   ): Result<Unit> {
     var docPath = "users/unauthenticated/scheduled_transfers"
     return try {
@@ -1653,6 +1808,8 @@ class OistarsRepository(
         "nextRunEpochMs" to firstRunEpochMs.coerceAtLeast(1_000_000_000_000L),
         "status" to ScheduleStatus.ACTIVE.name,
         "requiresApproval" to requiresApproval,
+        "autoExecuteEnabled" to autoExecuteEnabled,
+        "skippedCount" to 0L,
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp(),
       ).filterValues { it != null }

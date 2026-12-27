@@ -53,11 +53,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.BankTransaction
 import com.example.data.model.CurrencyCode
 import com.example.data.model.formatCents
 import com.example.data.network.IngApiEndpoint
 import com.example.data.network.IngOpenBankingSpec
+import com.example.data.network.IngReconciliationMatcher
 import com.example.data.network.IngStatementFormat
+import com.example.data.network.IngTransaction
 import com.example.data.network.IngTransactionStatus
 import com.example.ui.state.IngReportingUiState
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -68,6 +71,7 @@ import java.util.Locale
 import java.util.TimeZone
 
 private enum class IngFeedMode(val label: String) {
+  RECONCILE("Match Review"),
   STANDARD("Standard v3"),
   EXTENDED("Extended v3"),
   CARDS("Cards v2"),
@@ -89,9 +93,13 @@ fun IngReportingPanel(
   onRefreshOAuth: () -> Unit = {},
   onDisconnectOAuth: () -> Unit = {},
   onReconcileAccount: (String) -> Unit = {},
+  ledgerTransactions: List<BankTransaction> = emptyList(),
+  onConfirmReconciliationMatch: (ingTxId: String, ledgerTxId: String) -> Unit = { _, _ -> },
+  onUnlinkReconciliationMatch: (ledgerTxId: String) -> Unit = {},
+  onImportSingleIngTransaction: (IngTransaction) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
-  var feedMode by remember { mutableStateOf(IngFeedMode.STANDARD) }
+  var feedMode by remember { mutableStateOf(IngFeedMode.RECONCILE) }
   var statementFormat by remember { mutableStateOf(IngStatementFormat.CAMT052) }
   var bookDateInput by remember {
     mutableStateOf(
@@ -652,6 +660,23 @@ fun IngReportingPanel(
         }
 
         when (feedMode) {
+          IngFeedMode.RECONCILE -> {
+            val plan = remember(state.standardTransactions, ledgerTransactions, selectedAccount.currency) {
+              IngReconciliationMatcher.buildPlan(
+                ingTransactions = state.standardTransactions,
+                ledgerTransactions = ledgerTransactions,
+                accountCurrency = selectedAccount.currency,
+              )
+            }
+            IngReconciliationReviewSection(
+              plan = plan,
+              defaultCurrency = defaultCurrency,
+              onConfirmMatch = onConfirmReconciliationMatch,
+              onUnlinkMatch = onUnlinkReconciliationMatch,
+              onImportUnmatched = onImportSingleIngTransaction,
+            )
+          }
+
           IngFeedMode.STANDARD -> {
             Row(
               modifier = Modifier.fillMaxWidth(),

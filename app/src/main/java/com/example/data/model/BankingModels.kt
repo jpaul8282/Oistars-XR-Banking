@@ -296,6 +296,10 @@ data class BankTransaction(
   val remotePayoutId: String? = null,
   val idempotencyKey: String? = null,
   val vatCategoryOverride: String? = null,
+  val reconciledIngTxId: String? = null,
+  val reconciledAtEpochMs: Long? = null,
+  val receiptAttachmentId: String? = null,
+  val receiptFileName: String? = null,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
@@ -468,6 +472,8 @@ data class ScheduledTransfer(
   val lastRunEpochMs: Long? = null,
   val status: String = ScheduleStatus.ACTIVE.name,
   val requiresApproval: Boolean = true,
+  val autoExecuteEnabled: Boolean = false,
+  val skippedCount: Long = 0L,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {

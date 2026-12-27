@@ -68,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -99,6 +100,7 @@ import com.example.data.model.Beneficiary
 import com.example.data.model.CurrencyCode
 import com.example.data.model.PayoutDestination
 import com.example.data.model.PayoutRailType
+import com.example.data.model.ScheduledTransfer
 import com.example.data.model.TransactionStatus
 import com.example.data.model.TransactionType
 import com.example.data.network.BillingBackendClient
@@ -218,6 +220,13 @@ private fun OistarsAuthenticatedShell(
       extraCurrencies = activeCurrencyCodes,
     )
   }
+  val hostView = LocalView.current
+  DisposableEffect(hostView) {
+    SpatialAudioFeedback.attachHostView(hostView)
+    onDispose {
+      SpatialAudioFeedback.attachHostView(null)
+    }
+  }
   LaunchedEffect(uid) {
     SpatialAudioFeedback.syncFromPreferences(context, uid)
   }
@@ -326,6 +335,7 @@ private fun OistarsAuthenticatedShell(
   var initialTxType by remember { mutableStateOf(TransactionType.PAYOUT) }
   var showScheduleDialog by remember { mutableStateOf(false) }
   var scheduleInitialBeneficiary by remember { mutableStateOf<Beneficiary?>(null) }
+  var editingSchedule by remember { mutableStateOf<ScheduledTransfer?>(null) }
   var showBeneficiaryDialog by remember { mutableStateOf(false) }
   var inspectingTx by remember { mutableStateOf<BankTransaction?>(null) }
   var showFxConverterDialog by remember { mutableStateOf(false) }
@@ -617,6 +627,7 @@ private fun OistarsAuthenticatedShell(
           },
           onInspectQueuedPayout = { tx -> inspectingTx = tx },
           onCreateSchedule = {
+            editingSchedule = null
             scheduleInitialBeneficiary = null
             showScheduleDialog = true
           },
@@ -625,6 +636,12 @@ private fun OistarsAuthenticatedShell(
             viewModel.runScheduledTransferNow(sched, blocks, destinations)
           },
           onDeleteSchedule = viewModel::deleteScheduledTransfer,
+          onEditSchedule = { sched ->
+            scheduleInitialBeneficiary = null
+            editingSchedule = sched
+            showScheduleDialog = true
+          },
+          onSkipScheduleNext = viewModel::skipNextScheduledOccurrence,
           ingReportingState = ingReportingState,
           onSyncIngAccounts = viewModel::syncIngSpecAndAccounts,
           onSelectIngAccount = viewModel::selectIngAccount,
@@ -640,6 +657,16 @@ private fun OistarsAuthenticatedShell(
           onDisconnectIngOAuth = viewModel::disconnectIngOAuth,
           onReconcileIngAccount = { accountId ->
             viewModel.reconcileIngAccount(ledgerTransactions = transactions, accountId = accountId)
+          },
+          ledgerTransactions = transactions,
+          onConfirmReconciliationMatch = { ingTxId, ledgerTxId ->
+            viewModel.updateTransactionReconciliationLink(ledgerTxId, ingTxId)
+          },
+          onUnlinkReconciliationMatch = { ledgerTxId ->
+            viewModel.updateTransactionReconciliationLink(ledgerTxId, null)
+          },
+          onImportSingleIngTransaction = { ingTx ->
+            viewModel.importSingleIngTransaction(ingTx, defaultCurrency)
           },
           externalTab = selectedPayoutTab,
           onTabSelected = viewModel::selectPayoutTab,
@@ -1238,17 +1265,26 @@ private fun OistarsAuthenticatedShell(
       } else {
         null
       },
+      userId = uid,
+      onReceiptAttachmentChanged = { attachmentId, fileName ->
+        viewModel.updateTransactionReceiptAttachment(tx.id, attachmentId, fileName)
+      },
     )
   }
 
   if (showScheduleDialog) {
+    val activeEdit = editingSchedule
     ScheduleTransferDialog(
       blocks = blocks,
       destinations = destinations,
       beneficiaries = beneficiaries,
       defaultCurrency = defaultCurrency,
       initialBeneficiary = scheduleInitialBeneficiary,
-      onDismiss = { showScheduleDialog = false },
+      editingSchedule = activeEdit,
+      onDismiss = {
+        showScheduleDialog = false
+        editingSchedule = null
+      },
       onConfirm = { title, txType, cents, curr, freq, src, dstBlk, dest, benName, cat, note, firstRunMs, reqApproval ->
         viewModel.createScheduledTransfer(
           title = title,
@@ -1265,6 +1301,45 @@ private fun OistarsAuthenticatedShell(
           firstRunEpochMs = firstRunMs,
           requiresApproval = reqApproval,
         )
+      },
+      onConfirmWithAutoExecute = { title, txType, cents, curr, freq, src, dstBlk, dest, benName, cat, note, firstRunMs, reqApproval, autoExec ->
+        if (activeEdit != null) {
+          viewModel.updateScheduledTransfer(
+            scheduleId = activeEdit.id,
+            title = title,
+            txType = txType,
+            amountCents = cents,
+            currency = curr,
+            frequency = freq,
+            sourceBlock = src,
+            targetBlock = dstBlk,
+            destination = dest,
+            beneficiaryName = benName,
+            category = cat,
+            note = note,
+            nextRunEpochMs = firstRunMs,
+            status = activeEdit.statusEnum,
+            requiresApproval = reqApproval,
+            autoExecuteEnabled = autoExec,
+          )
+        } else {
+          viewModel.createScheduledTransfer(
+            title = title,
+            txType = txType,
+            amountCents = cents,
+            currency = curr,
+            frequency = freq,
+            sourceBlock = src,
+            targetBlock = dstBlk,
+            destination = dest,
+            beneficiaryName = benName,
+            category = cat,
+            note = note,
+            firstRunEpochMs = firstRunMs,
+            requiresApproval = reqApproval,
+            autoExecuteEnabled = autoExec,
+          )
+        }
       },
     )
   }

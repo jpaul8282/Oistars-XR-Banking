@@ -15,6 +15,7 @@ import com.example.data.model.CurrencyCode
 import com.example.data.model.IbanDetails
 import com.example.data.model.PayoutDestination
 import com.example.data.model.PayoutRailType
+import com.example.data.model.ScheduleAutomation
 import com.example.data.model.ScheduleFrequency
 import com.example.data.model.ScheduleStatus
 import com.example.data.model.ScheduledTransfer
@@ -495,6 +496,32 @@ class OistarsViewModel(
     )
   }
 
+  fun updateTransactionReconciliationLink(
+    transactionId: String,
+    ingTransactionId: String?,
+  ) = runAction(
+    if (ingTransactionId != null) "Confirmed ING reconciliation match" else "Unlinked ING match",
+  ) {
+    repository.updateTransactionReconciliationLink(
+      transactionId = transactionId,
+      ingTransactionId = ingTransactionId,
+    )
+  }
+
+  fun updateTransactionReceiptAttachment(
+    transactionId: String,
+    receiptAttachmentId: String?,
+    receiptFileName: String?,
+  ) = runAction(
+    if (receiptAttachmentId != null) "Receipt photo attached" else "Receipt photo removed",
+  ) {
+    repository.updateTransactionReceiptAttachment(
+      transactionId = transactionId,
+      receiptAttachmentId = receiptAttachmentId,
+      receiptFileName = receiptFileName,
+    )
+  }
+
   fun deleteTransaction(transactionId: String) =
     runAction("Transaction removed from history") {
       repository.deleteTransaction(transactionId)
@@ -514,6 +541,7 @@ class OistarsViewModel(
     note: String? = null,
     firstRunEpochMs: Long,
     requiresApproval: Boolean = true,
+    autoExecuteEnabled: Boolean = false,
   ) = runAction("Scheduled \"${title.trim()}\" (${frequency.label})") {
     repository.createScheduledTransfer(
       title = title,
@@ -529,7 +557,117 @@ class OistarsViewModel(
       note = note,
       firstRunEpochMs = firstRunEpochMs,
       requiresApproval = requiresApproval,
+      autoExecuteEnabled = autoExecuteEnabled,
     )
+  }
+
+  fun updateScheduledTransfer(
+    scheduleId: String,
+    title: String,
+    txType: TransactionType,
+    amountCents: Long,
+    currency: CurrencyCode,
+    frequency: ScheduleFrequency,
+    sourceBlock: BankingBlock?,
+    targetBlock: BankingBlock? = null,
+    destination: PayoutDestination? = null,
+    beneficiaryName: String? = null,
+    category: String = "Recurring",
+    note: String? = null,
+    nextRunEpochMs: Long,
+    status: ScheduleStatus,
+    requiresApproval: Boolean,
+    autoExecuteEnabled: Boolean,
+  ) = runAction("Updated schedule \"${title.trim()}\"") {
+    repository.updateScheduledTransfer(
+      scheduleId = scheduleId,
+      title = title,
+      txType = txType,
+      amountCents = amountCents,
+      currency = currency,
+      frequency = frequency,
+      sourceBlock = sourceBlock,
+      targetBlock = targetBlock,
+      destination = destination,
+      beneficiaryName = beneficiaryName,
+      category = category,
+      note = note,
+      nextRunEpochMs = nextRunEpochMs,
+      status = status,
+      requiresApproval = requiresApproval,
+      autoExecuteEnabled = autoExecuteEnabled,
+    )
+  }
+
+  fun skipNextScheduledOccurrence(schedule: ScheduledTransfer) {
+    viewModelScope.launch {
+      _isBusy.value = true
+      repository.skipNextScheduledOccurrence(schedule)
+        .onSuccess {
+          _actionMessage.value = "Skipped next run for \"${schedule.title}\""
+        }
+        .onFailure { err ->
+          _actionMessage.value = err.localizedMessage ?: "Could not skip scheduled transfer"
+        }
+      _isBusy.value = false
+    }
+  }
+
+  fun importSingleIngTransaction(ingTx: IngTransaction, fallbackCurrency: CurrencyCode) {
+    val accountId = _ingReportingState.value.selectedAccountId ?: return
+    val mapped = ingTx.toBankTransaction(accountId, fallbackCurrency)
+    viewModelScope.launch {
+      _isBusy.value = true
+      repository.importIngTransactionsToLedger(listOf(mapped))
+        .onSuccess { count ->
+          _actionMessage.value = if (count > 0) {
+            "Imported \"${mapped.title}\" into vault ledger"
+          } else {
+            "Transaction is already present in vault ledger"
+          }
+        }
+        .onFailure { err ->
+          _actionMessage.value = err.localizedMessage ?: "Could not import ING transaction"
+        }
+      _isBusy.value = false
+    }
+  }
+
+  private val autoExecutedAttemptKeys = mutableSetOf<String>()
+
+  fun runDueAutoSchedulesIfNeeded(
+    schedules: List<ScheduledTransfer>,
+    blocks: List<BankingBlock>,
+    destinations: List<PayoutDestination>,
+    nowEpochMs: Long = System.currentTimeMillis(),
+  ) {
+    val due = ScheduleAutomation.findDueAutoExecutableSchedules(schedules, nowEpochMs)
+      .filter { sched -> "${sched.id}@${sched.nextRunEpochMs}" !in autoExecutedAttemptKeys }
+    if (due.isEmpty()) return
+    due.forEach { autoExecutedAttemptKeys += "${it.id}@${it.nextRunEpochMs}" }
+    viewModelScope.launch {
+      var completedCount = 0
+      var queuedCount = 0
+      due.forEach { sched ->
+        repository.runScheduledTransferNow(sched, blocks, destinations, nowEpochMs)
+          .onSuccess { status ->
+            if (status == TransactionStatus.PENDING) queuedCount++ else completedCount++
+          }
+          .onFailure { err ->
+            Log.w(TAG, "Auto-execute schedule ${sched.id} failed", err)
+          }
+      }
+      if (completedCount > 0 || queuedCount > 0) {
+        _actionMessage.value = buildString {
+          append("Auto-processed due schedules: ")
+          val parts = buildList {
+            if (completedCount > 0) add("$completedCount executed")
+            if (queuedCount > 0) add("$queuedCount queued for approval")
+          }
+          append(parts.joinToString(", "))
+        }
+      }
+    }
   }
 
   fun toggleScheduledTransferStatus(schedule: ScheduledTransfer) {

@@ -20,10 +20,12 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
@@ -440,6 +442,8 @@ fun ScheduledTransfersSection(
   onToggleStatus: (ScheduledTransfer) -> Unit,
   onRunNow: (ScheduledTransfer) -> Unit,
   onDelete: (ScheduledTransfer) -> Unit,
+  onEdit: (ScheduledTransfer) -> Unit = {},
+  onSkipNext: (ScheduledTransfer) -> Unit = {},
 ) {
   val dateFmt = remember { SimpleDateFormat("MMM d, yyyy", Locale.US) }
 
@@ -525,7 +529,12 @@ fun ScheduledTransfersSection(
             ) {
               Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                  text = "${sched.frequencyEnum.label.uppercase()} • ${sched.statusEnum.label.uppercase()}${if (sched.requiresApproval) " • QUEUED" else ""}",
+                  text = buildString {
+                    append("${sched.frequencyEnum.label.uppercase()} • ${sched.statusEnum.label.uppercase()}")
+                    if (sched.autoExecuteEnabled) append(" • AUTO")
+                    if (sched.requiresApproval) append(" • QUEUED")
+                    if (sched.skippedCount > 0L) append(" • ${sched.skippedCount} SKIPPED")
+                  },
                   style = MaterialTheme.typography.labelSmall,
                   color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -555,13 +564,13 @@ fun ScheduledTransfersSection(
 
             Row(
               modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
               FilledTonalButton(
                 onClick = { onRunNow(sched) },
                 enabled = isActive,
-                contentPadding = PaddingValues(horizontal = 12.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp),
                 modifier = Modifier
                   .weight(1f)
                   .height(48.dp)
@@ -569,7 +578,32 @@ fun ScheduledTransfersSection(
               ) {
                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text(if (sched.requiresApproval) "Queue Run" else "Run Now")
+                Text(if (sched.requiresApproval) "Queue" else "Run Now", maxLines = 1)
+              }
+              IconButton(
+                onClick = { onSkipNext(sched) },
+                enabled = isActive,
+                modifier = Modifier
+                  .size(48.dp)
+                  .testTag("skip_schedule_${sched.id}"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.SkipNext,
+                  contentDescription = "Skip next run for ${sched.title}",
+                  tint = MaterialTheme.colorScheme.secondary,
+                )
+              }
+              IconButton(
+                onClick = { onEdit(sched) },
+                modifier = Modifier
+                  .size(48.dp)
+                  .testTag("edit_schedule_${sched.id}"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Edit,
+                  contentDescription = "Edit schedule ${sched.title}",
+                  tint = MaterialTheme.colorScheme.primary,
+                )
               }
               IconButton(
                 onClick = { onToggleStatus(sched) },

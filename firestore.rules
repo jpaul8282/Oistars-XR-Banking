@@ -99,6 +99,10 @@ service cloud.firestore {
              (!('remotePayoutId' in data) || (data.remotePayoutId is string && data.remotePayoutId.size() <= 128)) &&
              (!('idempotencyKey' in data) || (data.idempotencyKey is string && data.idempotencyKey.size() <= 128)) &&
              (!('vatCategoryOverride' in data) || data.vatCategoryOverride == null || (data.vatCategoryOverride is string && data.vatCategoryOverride in ['STANDARD_21', 'REDUCED_9', 'ZERO_EXEMPT', 'REVERSE_CHARGE', 'NON_VAT'])) &&
+             (!('reconciledIngTxId' in data) || data.reconciledIngTxId == null || (data.reconciledIngTxId is string && data.reconciledIngTxId.size() <= 128)) &&
+             (!('reconciledAtEpochMs' in data) || data.reconciledAtEpochMs == null || (data.reconciledAtEpochMs is int && data.reconciledAtEpochMs >= 0)) &&
+             (!('receiptAttachmentId' in data) || data.receiptAttachmentId == null || (data.receiptAttachmentId is string && data.receiptAttachmentId.size() <= 128)) &&
+             (!('receiptFileName' in data) || data.receiptFileName == null || (data.receiptFileName is string && data.receiptFileName.size() <= 120)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -122,6 +126,8 @@ service cloud.firestore {
              (!('lastRunEpochMs' in data) || data.lastRunEpochMs is int) &&
              data.status is string && data.status in ['ACTIVE', 'PAUSED'] &&
              data.requiresApproval is bool &&
+             (!('autoExecuteEnabled' in data) || data.autoExecuteEnabled is bool) &&
+             (!('skippedCount' in data) || (data.skippedCount is int && data.skippedCount >= 0 && data.skippedCount <= 100000)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -275,7 +281,9 @@ service cloud.firestore {
                            'title', 'txType', 'amountCents', 'currency',
                            'sourceBlockId', 'sourceBlockName', 'destinationId', 'destinationLabel',
                            'category', 'note', 'status', 'referenceCode',
-                           'remotePayoutId', 'idempotencyKey', 'vatCategoryOverride', 'createdAt', 'updatedAt'
+                           'remotePayoutId', 'idempotencyKey', 'vatCategoryOverride',
+                           'reconciledIngTxId', 'reconciledAtEpochMs',
+                           'receiptAttachmentId', 'receiptFileName', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidBankTransaction(incoming());
 
@@ -291,8 +299,11 @@ service cloud.firestore {
                            (existing().status == 'PENDING' &&
                             incoming().status in ['COMPLETED', 'CANCELLED'] &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'vatCategoryOverride', 'updatedAt'])) ||
-                           // Action: Update Memo Note or VAT Category Override on Active/Completed Record
-                           incoming().diff(existing()).affectedKeys().hasOnly(['note', 'vatCategoryOverride', 'updatedAt'])
+                           // Action: Update Memo Note, VAT Category Override, Reconciliation Link, or Receipt Metadata
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'note', 'vatCategoryOverride', 'reconciledIngTxId', 'reconciledAtEpochMs',
+                             'receiptAttachmentId', 'receiptFileName', 'updatedAt'
+                           ])
                          );
 
         allow delete: if isOwner(userId) && isValidId(transactionId);
@@ -322,7 +333,8 @@ service cloud.firestore {
                            'sourceBlockId', 'sourceBlockName', 'targetBlockId', 'targetBlockName',
                            'destinationId', 'destinationLabel', 'beneficiaryName',
                            'category', 'note', 'nextRunEpochMs', 'lastRunEpochMs',
-                           'status', 'requiresApproval', 'createdAt', 'updatedAt'
+                           'status', 'requiresApproval', 'autoExecuteEnabled', 'skippedCount',
+                           'createdAt', 'updatedAt'
                          ]) &&
                          isValidScheduledTransfer(incoming());
 
@@ -332,7 +344,15 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt &&
                          (
                            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly(['lastRunEpochMs', 'nextRunEpochMs', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['lastRunEpochMs', 'nextRunEpochMs', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['nextRunEpochMs', 'skippedCount', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'title', 'txType', 'amountCents', 'currency', 'frequency',
+                             'sourceBlockId', 'sourceBlockName', 'targetBlockId', 'targetBlockName',
+                             'destinationId', 'destinationLabel', 'beneficiaryName',
+                             'category', 'note', 'nextRunEpochMs', 'status',
+                             'requiresApproval', 'autoExecuteEnabled', 'updatedAt'
+                           ])
                          );
 
         allow delete: if isOwner(userId) && isValidId(scheduleId);

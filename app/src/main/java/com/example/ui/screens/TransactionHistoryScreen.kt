@@ -25,6 +25,8 @@ import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Receipt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.ViewInAr
@@ -474,16 +476,41 @@ private fun TransactionLedgerCard(
           color = tint,
           fontWeight = FontWeight.Bold,
         )
-        Surface(
-          shape = CircleShape,
-          color = statusColor.copy(alpha = 0.16f),
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          verticalAlignment = Alignment.CenterVertically,
         ) {
-          Text(
-            text = tx.statusEnum.label,
-            style = MaterialTheme.typography.labelSmall,
-            color = statusColor,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-          )
+          if (!tx.receiptAttachmentId.isNullOrBlank()) {
+            Icon(
+              imageVector = Icons.Rounded.Receipt,
+              contentDescription = "Receipt attached",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier
+                .size(14.dp)
+                .testTag("tx_receipt_badge_${tx.id}"),
+            )
+          }
+          if (!tx.reconciledIngTxId.isNullOrBlank()) {
+            Icon(
+              imageVector = Icons.Rounded.CheckCircle,
+              contentDescription = "Matched with ING",
+              tint = MaterialTheme.colorScheme.tertiary,
+              modifier = Modifier
+                .size(14.dp)
+                .testTag("tx_ing_matched_badge_${tx.id}"),
+            )
+          }
+          Surface(
+            shape = CircleShape,
+            color = statusColor.copy(alpha = 0.16f),
+          ) {
+            Text(
+              text = tx.statusEnum.label,
+              style = MaterialTheme.typography.labelSmall,
+              color = statusColor,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            )
+          }
         }
       }
     }

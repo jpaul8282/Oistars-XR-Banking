@@ -37,6 +37,7 @@ import com.example.data.model.IbanValidator
 import com.example.data.model.PayoutDestination
 import com.example.data.model.PayoutRailType
 import com.example.data.model.ScheduleFrequency
+import com.example.data.model.ScheduledTransfer
 import com.example.data.model.SensitiveInputValidator
 import com.example.data.model.TransactionType
 import kotlin.math.roundToLong
@@ -48,6 +49,7 @@ fun ScheduleTransferDialog(
   beneficiaries: List<Beneficiary>,
   defaultCurrency: CurrencyCode,
   initialBeneficiary: Beneficiary? = null,
+  editingSchedule: ScheduledTransfer? = null,
   onDismiss: () -> Unit,
   onConfirm: (
     title: String,
@@ -64,43 +66,78 @@ fun ScheduleTransferDialog(
     firstRunEpochMs: Long,
     requiresApproval: Boolean,
   ) -> Unit,
+  onConfirmWithAutoExecute: ((
+    title: String,
+    txType: TransactionType,
+    amountCents: Long,
+    currency: CurrencyCode,
+    frequency: ScheduleFrequency,
+    sourceBlock: BankingBlock?,
+    targetBlock: BankingBlock?,
+    destination: PayoutDestination?,
+    beneficiaryName: String?,
+    category: String,
+    note: String?,
+    firstRunEpochMs: Long,
+    requiresApproval: Boolean,
+    autoExecuteEnabled: Boolean,
+  ) -> Unit)? = null,
 ) {
-  var title by remember(initialBeneficiary) {
+  var title by remember(initialBeneficiary, editingSchedule) {
     mutableStateOf(
-      initialBeneficiary?.let { "Recurring Payout · ${it.name}" } ?: "",
+      editingSchedule?.title
+        ?: initialBeneficiary?.let { "Recurring Payout · ${it.name}" }
+        ?: "",
     )
   }
-  var txType by remember { mutableStateOf(TransactionType.PAYOUT) }
-  var amountText by remember(initialBeneficiary) {
+  var txType by remember(editingSchedule) {
+    mutableStateOf(editingSchedule?.txTypeEnum ?: TransactionType.PAYOUT)
+  }
+  var amountText by remember(initialBeneficiary, editingSchedule) {
     mutableStateOf(
-      initialBeneficiary?.defaultAmountCents?.let { "%.2f".format(it / 100.0) } ?: "",
+      editingSchedule?.amountCents?.let { "%.2f".format(it / 100.0) }
+        ?: initialBeneficiary?.defaultAmountCents?.let { "%.2f".format(it / 100.0) }
+        ?: "",
     )
   }
-  var currency by remember(initialBeneficiary) {
-    mutableStateOf(initialBeneficiary?.currencyEnum ?: defaultCurrency)
+  var currency by remember(initialBeneficiary, editingSchedule) {
+    mutableStateOf(editingSchedule?.currencyEnum ?: initialBeneficiary?.currencyEnum ?: defaultCurrency)
   }
-  var frequency by remember { mutableStateOf(ScheduleFrequency.MONTHLY) }
-  var selectedSourceId by remember(blocks) { mutableStateOf(blocks.firstOrNull()?.id) }
-  var selectedTargetId by remember(blocks) { mutableStateOf(blocks.getOrNull(1)?.id) }
-  var selectedDestId by remember(destinations, initialBeneficiary) {
+  var frequency by remember(editingSchedule) {
+    mutableStateOf(editingSchedule?.frequencyEnum ?: ScheduleFrequency.MONTHLY)
+  }
+  var selectedSourceId by remember(blocks, editingSchedule) {
+    mutableStateOf(editingSchedule?.sourceBlockId ?: blocks.firstOrNull()?.id)
+  }
+  var selectedTargetId by remember(blocks, editingSchedule) {
+    mutableStateOf(editingSchedule?.targetBlockId ?: blocks.getOrNull(1)?.id)
+  }
+  var selectedDestId by remember(destinations, initialBeneficiary, editingSchedule) {
     mutableStateOf(
-      initialBeneficiary?.destinationId
+      editingSchedule?.destinationId
+        ?: initialBeneficiary?.destinationId
         ?: destinations.firstOrNull { it.primaryDefault }?.id
         ?: destinations.firstOrNull()?.id,
     )
   }
-  var selectedBeneficiaryId by remember(initialBeneficiary) { mutableStateOf(initialBeneficiary?.id) }
-  var category by remember { mutableStateOf("Recurring") }
-  var note by remember { mutableStateOf("") }
+  var selectedBeneficiaryId by remember(initialBeneficiary, editingSchedule) {
+    mutableStateOf(
+      initialBeneficiary?.id
+        ?: editingSchedule?.beneficiaryName?.let { bName -> beneficiaries.firstOrNull { it.name == bName }?.id },
+    )
+  }
+  var category by remember(editingSchedule) { mutableStateOf(editingSchedule?.category ?: "Recurring") }
+  var note by remember(editingSchedule) { mutableStateOf(editingSchedule?.note.orEmpty()) }
   var startsInDays by remember { mutableIntStateOf(1) }
-  var requiresApproval by remember { mutableStateOf(true) }
+  var requiresApproval by remember(editingSchedule) { mutableStateOf(editingSchedule?.requiresApproval ?: true) }
+  var autoExecuteEnabled by remember(editingSchedule) { mutableStateOf(editingSchedule?.autoExecuteEnabled ?: false) }
   var errorMessage by remember { mutableStateOf<String?>(null) }
 
   val selectedBeneficiary = beneficiaries.firstOrNull { it.id == selectedBeneficiaryId }
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Schedule Recurring Transfer") },
+    title = { Text(if (editingSchedule != null) "Edit Recurring Schedule" else "Schedule Recurring Transfer") },
     text = {
       Column(
         modifier = Modifier
@@ -121,6 +158,31 @@ fun ScheduleTransferDialog(
               modifier = Modifier
                 .height(48.dp)
                 .testTag("schedule_type_${type.name.lowercase()}"),
+            )
+          }
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text("Auto-Execute When Due", style = MaterialTheme.typography.bodyMedium)
+              Text(
+                if (requiresApproval) {
+                  "Automatically queue in Approvals when due date arrives"
+                } else {
+                  "Automatically run in background and on app launch when due"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Switch(
+              checked = autoExecuteEnabled,
+              onCheckedChange = { autoExecuteEnabled = it },
+              modifier = Modifier.testTag("schedule_auto_execute_switch"),
             )
           }
         }
@@ -338,22 +400,45 @@ fun ScheduleTransferDialog(
             txType == TransactionType.BLOCK_TRANSFER && (src == null || dstBlk == null) ->
               errorMessage = "Select two different banking blocks."
             else -> {
-              val firstRunMs = System.currentTimeMillis() + startsInDays * 86_400_000L
-              onConfirm(
-                cleanTitle,
-                txType,
-                cents,
-                currency,
-                frequency,
-                src,
-                dstBlk,
-                dest,
-                selectedBeneficiary?.name,
-                category.trim().ifBlank { "Recurring" },
-                note.trim().takeIf { it.isNotEmpty() },
-                firstRunMs,
-                requiresApproval,
-              )
+              val firstRunMs = editingSchedule?.nextRunEpochMs?.takeIf { it > 0L }
+                ?: (System.currentTimeMillis() + startsInDays * 86_400_000L)
+              val benName = selectedBeneficiary?.name ?: editingSchedule?.beneficiaryName
+              val cleanCat = category.trim().ifBlank { "Recurring" }
+              val cleanNote = note.trim().takeIf { it.isNotEmpty() }
+              if (onConfirmWithAutoExecute != null) {
+                onConfirmWithAutoExecute(
+                  cleanTitle,
+                  txType,
+                  cents,
+                  currency,
+                  frequency,
+                  src,
+                  dstBlk,
+                  dest,
+                  benName,
+                  cleanCat,
+                  cleanNote,
+                  firstRunMs,
+                  requiresApproval,
+                  autoExecuteEnabled,
+                )
+              } else {
+                onConfirm(
+                  cleanTitle,
+                  txType,
+                  cents,
+                  currency,
+                  frequency,
+                  src,
+                  dstBlk,
+                  dest,
+                  benName,
+                  cleanCat,
+                  cleanNote,
+                  firstRunMs,
+                  requiresApproval,
+                )
+              }
               onDismiss()
             }
           }
@@ -362,7 +447,7 @@ fun ScheduleTransferDialog(
           .height(48.dp)
           .testTag("confirm_create_schedule_button"),
       ) {
-        Text("Save Schedule")
+        Text(if (editingSchedule != null) "Update Schedule" else "Save Schedule")
       }
     },
     dismissButton = {
