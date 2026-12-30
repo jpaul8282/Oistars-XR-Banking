@@ -75,8 +75,61 @@ data class StripeRedirectResponse(
   val accountEmail: String?,
   val linkType: String,
   val businessType: String? = null,
+  val companyName: String? = null,
   val country: String? = null,
   val accountHolderName: String? = null,
+  val replacedAccountId: String? = null,
+  val removedDestinationsCount: Int = 0,
+)
+
+data class StripeDisconnectResponse(
+  val disconnected: Boolean,
+  val removedAccountId: String? = null,
+  val removedDestinationsCount: Int = 0,
+  val remoteDeleted: Boolean = false,
+)
+
+data class StripeChargeItem(
+  val id: String,
+  val amountCents: Long,
+  val amountRefundedCents: Long,
+  val feeCents: Long,
+  val netCents: Long,
+  val currency: String,
+  val status: String,
+  val paid: Boolean,
+  val refunded: Boolean,
+  val description: String,
+  val paymentMethodType: String,
+  val createdEpochSeconds: Long,
+)
+
+data class StripePayoutItem(
+  val id: String,
+  val amountCents: Long,
+  val currency: String,
+  val status: String,
+  val arrivalDateEpochSeconds: Long,
+  val createdEpochSeconds: Long,
+  val description: String,
+)
+
+data class StripeAnalyticsResponse(
+  val connectedAccountConfigured: Boolean,
+  val connectedAccountId: String?,
+  val currency: String,
+  val available: List<BalanceBucket>,
+  val pending: List<BalanceBucket>,
+  val grossRevenueCents: Long,
+  val totalFeesCents: Long,
+  val totalRefundedCents: Long,
+  val netRevenueCents: Long,
+  val totalPayoutsCents: Long,
+  val chargeCount: Int,
+  val succeededChargeCount: Int,
+  val effectiveFeePercent: Double,
+  val charges: List<StripeChargeItem>,
+  val payouts: List<StripePayoutItem>,
 )
 
 class BillingBackendClient(
@@ -148,6 +201,86 @@ class BillingBackendClient(
       available = parseBuckets("available"),
       pending = parseBuckets("pending"),
     )
+  }
+
+  suspend fun fetchStripeAnalytics(limit: Int = 25): Result<StripeAnalyticsResponse> {
+    val safeLimit = limit.coerceIn(1, 50)
+    return executeGet("/api/v1/stripe/analytics?limit=$safeLimit") { json ->
+      fun parseBuckets(key: String): List<BalanceBucket> {
+        val arr = json.optJSONArray(key) ?: return emptyList()
+        return buildList {
+          for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            add(
+              BalanceBucket(
+                amountCents = obj.optLong("amountCents", 0L),
+                currency = obj.optString("currency", "EUR"),
+              ),
+            )
+          }
+        }
+      }
+      val chargesArr = json.optJSONArray("charges")
+      val charges = buildList {
+        if (chargesArr != null) {
+          for (i in 0 until chargesArr.length()) {
+            val obj = chargesArr.optJSONObject(i) ?: continue
+            add(
+              StripeChargeItem(
+                id = obj.optString("id"),
+                amountCents = obj.optLong("amountCents", 0L),
+                amountRefundedCents = obj.optLong("amountRefundedCents", 0L),
+                feeCents = obj.optLong("feeCents", 0L),
+                netCents = obj.optLong("netCents", 0L),
+                currency = obj.optString("currency", "EUR"),
+                status = obj.optString("status", "pending"),
+                paid = obj.optBoolean("paid", false),
+                refunded = obj.optBoolean("refunded", false),
+                description = obj.optString("description", "Stripe charge"),
+                paymentMethodType = obj.optString("paymentMethodType", "card"),
+                createdEpochSeconds = obj.optLong("createdEpochSeconds", 0L),
+              ),
+            )
+          }
+        }
+      }
+      val payoutsArr = json.optJSONArray("payouts")
+      val payouts = buildList {
+        if (payoutsArr != null) {
+          for (i in 0 until payoutsArr.length()) {
+            val obj = payoutsArr.optJSONObject(i) ?: continue
+            add(
+              StripePayoutItem(
+                id = obj.optString("id"),
+                amountCents = obj.optLong("amountCents", 0L),
+                currency = obj.optString("currency", "EUR"),
+                status = obj.optString("status", "pending"),
+                arrivalDateEpochSeconds = obj.optLong("arrivalDateEpochSeconds", 0L),
+                createdEpochSeconds = obj.optLong("createdEpochSeconds", 0L),
+                description = obj.optString("description", "Stripe payout"),
+              ),
+            )
+          }
+        }
+      }
+      StripeAnalyticsResponse(
+        connectedAccountConfigured = json.optBoolean("connectedAccountConfigured", false),
+        connectedAccountId = json.optString("connectedAccountId").takeIf { it.isNotBlank() && it != "null" },
+        currency = json.optString("currency", "EUR"),
+        available = parseBuckets("available"),
+        pending = parseBuckets("pending"),
+        grossRevenueCents = json.optLong("grossRevenueCents", 0L),
+        totalFeesCents = json.optLong("totalFeesCents", 0L),
+        totalRefundedCents = json.optLong("totalRefundedCents", 0L),
+        netRevenueCents = json.optLong("netRevenueCents", 0L),
+        totalPayoutsCents = json.optLong("totalPayoutsCents", 0L),
+        chargeCount = json.optInt("chargeCount", charges.size),
+        succeededChargeCount = json.optInt("succeededChargeCount", charges.count { it.paid }),
+        effectiveFeePercent = json.optDouble("effectiveFeePercent", 0.0),
+        charges = charges,
+        payouts = payouts,
+      )
+    }
   }
 
   suspend fun createPaymentIntent(
@@ -288,13 +421,18 @@ class BillingBackendClient(
   suspend fun requestStripeRedirectLink(
     accountEmail: String? = null,
     businessType: String? = null,
+    companyName: String? = null,
     country: String? = null,
     accountHolderName: String? = null,
     defaultCurrency: String? = null,
+    replaceExistingAccount: Boolean = false,
+    removeOldDestinations: Boolean = true,
+    deleteRemote: Boolean = false,
     idempotencyKey: String = UUID.randomUUID().toString(),
   ): Result<StripeRedirectResponse> {
     val cleanEmail = accountEmail?.trim()?.takeIf { it.isNotEmpty() }
     val cleanBusinessType = businessType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    val cleanCompanyName = companyName?.trim()?.takeIf { it.isNotEmpty() }
     val cleanCountry = country?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
     val cleanHolderName = accountHolderName?.trim()?.takeIf { it.isNotEmpty() }
     val cleanCurrency = defaultCurrency?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
@@ -309,6 +447,7 @@ class BillingBackendClient(
           accountEmail = cleanEmail,
           linkType = "direct_stripe_backed_url",
           businessType = cleanBusinessType,
+          companyName = cleanCompanyName,
           country = cleanCountry,
           accountHolderName = cleanHolderName,
         )
@@ -317,9 +456,15 @@ class BillingBackendClient(
     val body = JSONObject().apply {
       cleanEmail?.let { put("accountEmail", it) }
       cleanBusinessType?.let { put("businessType", it) }
+      cleanCompanyName?.let { put("companyName", it.take(120)) }
       cleanCountry?.let { put("country", it) }
       cleanHolderName?.let { put("accountHolderName", it.take(80)) }
       cleanCurrency?.let { put("defaultCurrency", it) }
+      if (replaceExistingAccount) {
+        put("replaceExistingAccount", true)
+        put("removeOldDestinations", removeOldDestinations)
+        if (deleteRemote) put("deleteRemote", true)
+      }
     }
     return executePost("/api/v1/stripe/connect/redirect", body, idempotencyKey) { json ->
       val safeRedirect = validateSafeStripeRedirectUrl(
@@ -332,8 +477,30 @@ class BillingBackendClient(
         accountEmail = json.optString("accountEmail").takeIf { it.isNotBlank() && it != "null" },
         linkType = json.optString("linkType", "account_onboarding"),
         businessType = json.optString("businessType").takeIf { it.isNotBlank() && it != "null" },
+        companyName = json.optString("companyName").takeIf { it.isNotBlank() && it != "null" },
         country = json.optString("country").takeIf { it.isNotBlank() && it != "null" },
         accountHolderName = json.optString("accountHolderName").takeIf { it.isNotBlank() && it != "null" },
+        replacedAccountId = json.optString("replacedAccountId").takeIf { it.isNotBlank() && it != "null" },
+        removedDestinationsCount = json.optInt("removedDestinationsCount", 0),
+      )
+    }
+  }
+
+  suspend fun disconnectStripeAccount(
+    removeDestinations: Boolean = true,
+    deleteRemote: Boolean = false,
+    idempotencyKey: String = UUID.randomUUID().toString(),
+  ): Result<StripeDisconnectResponse> {
+    val body = JSONObject().apply {
+      put("removeDestinations", removeDestinations)
+      put("deleteRemote", deleteRemote)
+    }
+    return executePost("/api/v1/stripe/connect/disconnect", body, idempotencyKey) { json ->
+      StripeDisconnectResponse(
+        disconnected = json.optBoolean("disconnected", false),
+        removedAccountId = json.optString("removedAccountId").takeIf { it.isNotBlank() && it != "null" },
+        removedDestinationsCount = json.optInt("removedDestinationsCount", 0),
+        remoteDeleted = json.optBoolean("remoteDeleted", false),
       )
     }
   }

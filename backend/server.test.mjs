@@ -71,8 +71,72 @@ function buildTestHarness({
     if (path === "/v1/balance") {
       return new Response(
         JSON.stringify({
-          available: [{ amount: 250000, currency: "usd" }],
-          pending: [{ amount: 15000, currency: "usd" }],
+          available: [{ amount: 250000, currency: "eur" }],
+          pending: [{ amount: 15000, currency: "eur" }],
+        }),
+        { status: 200 },
+      );
+    }
+    if (path === "/v1/charges" && init.method === "GET") {
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: "ch_test_1",
+              amount: 100000,
+              amount_refunded: 5000,
+              currency: "eur",
+              status: "succeeded",
+              paid: true,
+              refunded: false,
+              description: "Oistars Webshop order batch",
+              payment_method_details: { type: "ideal" },
+              created: 1767000000,
+              balance_transaction: { id: "txn_1", fee: 2450, net: 97550 },
+            },
+            {
+              id: "ch_test_2",
+              amount: 50000,
+              amount_refunded: 0,
+              currency: "eur",
+              status: "succeeded",
+              paid: true,
+              refunded: false,
+              description: "Subscription renewal",
+              payment_method_details: { type: "card" },
+              created: 1767086400,
+              balance_transaction: { id: "txn_2", fee: 1700, net: 48300 },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    if (path === "/v1/payouts" && init.method === "GET") {
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: "po_hist_1",
+              amount: 80000,
+              currency: "eur",
+              status: "paid",
+              arrival_date: 1767172800,
+              created: 1767086400,
+              description: "Weekly treasury sweep",
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    if (path === "/v1/balance_transactions" && init.method === "GET") {
+      return new Response(
+        JSON.stringify({
+          data: [
+            { id: "txn_1", type: "charge", amount: 100000, fee: 2450, net: 97550, currency: "eur", status: "available", created: 1767000000 },
+            { id: "txn_2", type: "charge", amount: 50000, fee: 1700, net: 48300, currency: "eur", status: "pending", created: 1767086400 },
+          ],
         }),
         { status: 200 },
       );
@@ -83,6 +147,8 @@ function buildTestHarness({
         JSON.stringify({
           id: "acct_express_901",
           email: bodyParams.get("email") || null,
+          business_type: bodyParams.get("business_type") || null,
+          company: bodyParams.get("company[name]") ? { name: bodyParams.get("company[name]") } : undefined,
           details_submitted: submittedState,
           payouts_enabled: submittedState,
         }),
@@ -95,9 +161,22 @@ function buildTestHarness({
         JSON.stringify({
           id: accountId,
           type: accountId.startsWith("acct_std_") ? "standard" : "express",
-          email: "joeyleskantelt1@gmail.com",
+          email: "joeyaleskantelt1@gmail.com",
+          business_type: "company",
+          company: { name: "Oistars Webshopbrands Inc." },
           details_submitted: submittedState,
           payouts_enabled: submittedState,
+        }),
+        { status: 200 },
+      );
+    }
+    if (path.match(/^\/v1\/accounts\/[^/]+$/) && init.method === "DELETE") {
+      const accountId = path.split("/")[3];
+      return new Response(
+        JSON.stringify({
+          id: accountId,
+          object: "account",
+          deleted: true,
         }),
         { status: 200 },
       );
@@ -523,7 +602,7 @@ test("mints authenticated Stripe Connect onboarding and Express login redirect U
     method: "POST",
     url: "/api/v1/stripe/connect/redirect",
     headers: { "Idempotency-Key": "idem_redirect_0" },
-    body: JSON.stringify({ accountEmail: "joeyleskantelt1@gmail.com" }),
+    body: JSON.stringify({ accountEmail: "joeyaleskantelt1@gmail.com" }),
   });
   assert.equal(unauthRes.statusCode, 401);
 
@@ -541,11 +620,11 @@ test("mints authenticated Stripe Connect onboarding and Express login redirect U
     method: "POST",
     url: "/api/v1/stripe/connect/redirect",
     headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_redirect_1" },
-    body: JSON.stringify({ accountEmail: "joeyleskantelt1@gmail.com" }),
+    body: JSON.stringify({ accountEmail: "joeyaleskantelt1@gmail.com" }),
   });
   assert.equal(onboardRes.statusCode, 200);
   assert.equal(onboardRes.json.stripeAccountId, "acct_express_901");
-  assert.equal(onboardRes.json.accountEmail, "joeyleskantelt1@gmail.com");
+  assert.equal(onboardRes.json.accountEmail, "joeyaleskantelt1@gmail.com");
   assert.equal(onboardRes.json.linkType, "account_onboarding");
   assert.equal(
     onboardRes.json.redirectUrl,
@@ -565,7 +644,7 @@ test("mints authenticated Stripe Connect onboarding and Express login redirect U
     method: "POST",
     url: "/api/v1/stripe/connect/redirect",
     headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_redirect_2" },
-    body: JSON.stringify({ accountEmail: "joeyleskantelt1@gmail.com" }),
+    body: JSON.stringify({ accountEmail: "joeyaleskantelt1@gmail.com" }),
   });
   assert.equal(loginRes.statusCode, 200);
   assert.equal(loginRes.json.linkType, "express_login");
@@ -585,7 +664,7 @@ test("blocks untrusted non-Stripe redirect URLs returned by upstream gateway", a
     method: "POST",
     url: "/api/v1/stripe/connect/redirect",
     headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_redirect_evil" },
-    body: JSON.stringify({ accountEmail: "joeyleskantelt1@gmail.com" }),
+    body: JSON.stringify({ accountEmail: "joeyaleskantelt1@gmail.com" }),
   });
   assert.equal(res.statusCode, 502);
   assert.ok(res.json.error.includes("untrusted"));
@@ -635,7 +714,7 @@ test("redirects onboarded standard Connect accounts to dashboard.stripe.com with
     method: "POST",
     url: "/api/v1/stripe/connect/redirect",
     headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_std_dash_1" },
-    body: JSON.stringify({ accountEmail: "joeyleskantelt1@gmail.com" }),
+    body: JSON.stringify({ accountEmail: "joeyaleskantelt1@gmail.com" }),
   });
   assert.equal(res.statusCode, 200);
   assert.equal(res.json.linkType, "standard_dashboard");
@@ -643,49 +722,136 @@ test("redirects onboarded standard Connect accounts to dashboard.stripe.com with
   assert.equal(stripeCalls.some((c) => c.targetUrl.includes("/login_links")), false);
 });
 
-test("forwards Stripe Connect Individual NL onboarding metadata and blocks raw IBANs via AEGIS DLP", async () => {
-  const { app, stripeCalls } = buildTestHarness({ detailsSubmitted: false });
+test("replaces old Stripe account with company account Oistars Webshopbrands Inc. and supports disconnect", async () => {
+  const { app, store, stripeCalls } = buildTestHarness({ detailsSubmitted: false });
 
-  const onboardRes = await invokeApp(app, {
+  // Seed an old connected account and both a Stripe destination and a non-Stripe SEPA destination
+  await store.setConnectedAccountId("alice_1", "acct_old_legacy_001");
+  await store.registerDestination("alice_1", "stripe_ba_old_1", {
+    label: "Old Stripe Bank",
+    railType: "STRIPE",
+    stripeExternalAccountId: "ba_old_1",
+    accountLast4: "0001",
+    currency: "EUR",
+  });
+  await store.registerDestination("alice_1", "sepa_ing_keep", {
+    label: "ING Bank SEPA",
+    railType: "SEPA",
+    accountLast4: "2146",
+    currency: "EUR",
+  });
+
+  // Replace old account with new company account
+  const replaceRes = await invokeApp(app, {
     method: "POST",
     url: "/api/v1/stripe/connect/redirect",
-    headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_nl_ind_1" },
+    headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_company_replace_1" },
     body: JSON.stringify({
-      accountEmail: "westerveldjp@gmail.com",
-      businessType: "individual",
+      accountEmail: "joeyaleskantelt1@gmail.com",
+      businessType: "company",
+      companyName: "Oistars Webshopbrands Inc.",
       country: "NL",
-      accountHolderName: "Jurgen Paul Westerveld",
       defaultCurrency: "EUR",
+      replaceExistingAccount: true,
+      removeOldDestinations: true,
+      deleteRemote: true,
     }),
   });
-  assert.equal(onboardRes.statusCode, 200);
-  assert.equal(onboardRes.json.businessType, "individual");
-  assert.equal(onboardRes.json.country, "NL");
-  assert.equal(onboardRes.json.accountHolderName, "Jurgen Paul Westerveld");
+  assert.equal(replaceRes.statusCode, 200);
+  assert.equal(replaceRes.json.stripeAccountId, "acct_express_901");
+  assert.equal(replaceRes.json.accountEmail, "joeyaleskantelt1@gmail.com");
+  assert.equal(replaceRes.json.businessType, "company");
+  assert.equal(replaceRes.json.companyName, "Oistars Webshopbrands Inc.");
+  assert.equal(replaceRes.json.country, "NL");
+  assert.equal(replaceRes.json.replacedAccountId, "acct_old_legacy_001");
+  assert.equal(replaceRes.json.removedDestinationsCount, 1);
+
+  const deleteOldCall = stripeCalls.find(
+    (c) => c.targetUrl.endsWith("/v1/accounts/acct_old_legacy_001") && c.method === "DELETE",
+  );
+  assert.ok(deleteOldCall);
 
   const acctCall = stripeCalls.find((c) => c.targetUrl.endsWith("/v1/accounts") && c.method === "POST");
   assert.ok(acctCall);
   const sent = new URLSearchParams(String(acctCall.body || ""));
-  assert.equal(sent.get("business_type"), "individual");
+  assert.equal(sent.get("email"), "joeyaleskantelt1@gmail.com");
+  assert.equal(sent.get("business_type"), "company");
+  assert.equal(sent.get("company[name]"), "Oistars Webshopbrands Inc.");
   assert.equal(sent.get("country"), "NL");
   assert.equal(sent.get("default_currency"), "eur");
-  assert.equal(sent.get("individual[first_name]"), "Jurgen Paul");
-  assert.equal(sent.get("individual[last_name]"), "Westerveld");
-  assert.equal(sent.get("individual[email]"), "westerveldjp@gmail.com");
 
-  // Raw IBAN must be blocked by AEGIS DLP before reaching Stripe
+  // Old Stripe destination removed while SEPA destination preserved
+  const remainingDests = await store.listDestinations("alice_1");
+  assert.equal(remainingDests.length, 1);
+  assert.equal(remainingDests[0].id, "sepa_ing_keep");
+  assert.ok(store.getAuditLogsForUser("alice_1").some((a) => a.action === "STRIPE_CONNECT_ACCOUNT_REPLACED"));
+
+  // Disconnect endpoint removes the connected account & any Stripe destinations cleanly
+  await store.registerDestination("alice_1", "stripe_ba_new_1", {
+    label: "New Stripe Bank",
+    railType: "STRIPE",
+    stripeExternalAccountId: "ba_new_1",
+    accountLast4: "8844",
+    currency: "EUR",
+  });
+  const disconnectRes = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/stripe/connect/disconnect",
+    headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_disconnect_1" },
+    body: JSON.stringify({ removeDestinations: true, deleteRemote: false }),
+  });
+  assert.equal(disconnectRes.statusCode, 200);
+  assert.equal(disconnectRes.json.disconnected, true);
+  assert.equal(disconnectRes.json.removedAccountId, "acct_express_901");
+  assert.equal(disconnectRes.json.removedDestinationsCount, 1);
+  assert.equal(disconnectRes.json.remoteDeleted, false);
+  assert.equal(await store.getConnectedAccountId("alice_1"), null);
+  assert.ok(store.getAuditLogsForUser("alice_1").some((a) => a.action === "STRIPE_CONNECT_ACCOUNT_REMOVED"));
+
+  // Raw IBAN must still be blocked by AEGIS DLP before reaching Stripe
   const syntheticIban = ["NL43", "INGB0006", "370000"].join("");
   const ibanBlocked = await invokeApp(app, {
     method: "POST",
     url: "/api/v1/stripe/connect/redirect",
     headers: { Authorization: "Bearer token_alice", "Idempotency-Key": "idem_nl_iban_blk" },
     body: JSON.stringify({
-      accountEmail: "westerveldjp@gmail.com",
-      accountHolderName: syntheticIban,
+      accountEmail: "joeyaleskantelt1@gmail.com",
+      companyName: syntheticIban,
     }),
   });
   assert.equal(ibanBlocked.statusCode, 400);
   assert.ok(ibanBlocked.json.error.includes("AEGIS"));
+});
+
+test("GET /api/v1/stripe/analytics returns live balance, charges, fee totals, and net revenue", async () => {
+  const { app, store } = buildTestHarness();
+  await store.setConnectedAccountId("alice_1", "acct_company_live_1");
+
+  const unauth = await invokeApp(app, {
+    method: "GET",
+    url: "/api/v1/stripe/analytics",
+  });
+  assert.equal(unauth.statusCode, 401);
+
+  const res = await invokeApp(app, {
+    method: "GET",
+    url: "/api/v1/stripe/analytics?limit=20",
+    headers: { Authorization: "Bearer token_alice" },
+  });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json.connectedAccountConfigured, true);
+  assert.equal(res.json.currency, "EUR");
+  assert.equal(res.json.grossRevenueCents, 150000);
+  assert.equal(res.json.totalFeesCents, 4150);
+  assert.equal(res.json.totalRefundedCents, 5000);
+  assert.equal(res.json.netRevenueCents, 140850);
+  assert.equal(res.json.totalPayoutsCents, 80000);
+  assert.equal(res.json.chargeCount, 2);
+  assert.equal(res.json.succeededChargeCount, 2);
+  assert.equal(res.json.effectiveFeePercent, 2.77);
+  assert.equal(res.json.charges.length, 2);
+  assert.equal(res.json.payouts.length, 1);
+  assert.ok(store.getAuditLogsForUser("alice_1").some((a) => a.action === "STRIPE_ANALYTICS_READ"));
 });
 
 

@@ -172,6 +172,70 @@ export function createStripeClient({
       };
     },
 
+    async listCharges({ stripeAccount, limit = 25 } = {}) {
+      const safeLimit = Math.min(Math.max(1, Number(limit) || 25), 50);
+      const res = await requestStripe(
+        "GET",
+        `/charges?limit=${safeLimit}&expand[]=data.balance_transaction`,
+        { stripeAccount },
+      );
+      const items = Array.isArray(res.data) ? res.data : [];
+      return items.map((ch) => {
+        const bt = ch.balance_transaction && typeof ch.balance_transaction === "object"
+          ? ch.balance_transaction
+          : null;
+        return {
+          id: ch.id,
+          amountCents: Number(ch.amount || 0),
+          amountRefundedCents: Number(ch.amount_refunded || 0),
+          feeCents: bt ? Number(bt.fee || 0) : 0,
+          netCents: bt ? Number(bt.net || 0) : Math.max(0, Number(ch.amount || 0) - Number(ch.amount_refunded || 0)),
+          currency: String(ch.currency || "eur").toUpperCase(),
+          status: String(ch.status || "pending"),
+          paid: Boolean(ch.paid),
+          refunded: Boolean(ch.refunded),
+          description: typeof ch.description === "string" && ch.description.trim()
+            ? ch.description.trim().slice(0, 80)
+            : "Stripe charge",
+          paymentMethodType: String(ch.payment_method_details?.type || "card"),
+          createdEpochSeconds: Number(ch.created || 0),
+        };
+      });
+    },
+
+    async listPayouts({ stripeAccount, limit = 20 } = {}) {
+      const safeLimit = Math.min(Math.max(1, Number(limit) || 20), 50);
+      const res = await requestStripe("GET", `/payouts?limit=${safeLimit}`, { stripeAccount });
+      const items = Array.isArray(res.data) ? res.data : [];
+      return items.map((p) => ({
+        id: p.id,
+        amountCents: Number(p.amount || 0),
+        currency: String(p.currency || "eur").toUpperCase(),
+        status: String(p.status || "pending"),
+        arrivalDateEpochSeconds: Number(p.arrival_date || 0),
+        createdEpochSeconds: Number(p.created || 0),
+        description: typeof p.description === "string" && p.description.trim()
+          ? p.description.trim().slice(0, 80)
+          : "Stripe payout",
+      }));
+    },
+
+    async listBalanceTransactions({ stripeAccount, limit = 40 } = {}) {
+      const safeLimit = Math.min(Math.max(1, Number(limit) || 40), 100);
+      const res = await requestStripe("GET", `/balance_transactions?limit=${safeLimit}`, { stripeAccount });
+      const items = Array.isArray(res.data) ? res.data : [];
+      return items.map((bt) => ({
+        id: bt.id,
+        type: String(bt.type || "charge"),
+        amountCents: Number(bt.amount || 0),
+        feeCents: Number(bt.fee || 0),
+        netCents: Number(bt.net || 0),
+        currency: String(bt.currency || "eur").toUpperCase(),
+        status: String(bt.status || "available"),
+        createdEpochSeconds: Number(bt.created || 0),
+      }));
+    },
+
     async listExternalAccounts({ stripeAccount, limit = 20 } = {}) {
       if (!stripeAccount) {
         return [];
@@ -227,6 +291,7 @@ export function createStripeClient({
       email = null,
       uid,
       businessType = null,
+      companyName = null,
       country = null,
       accountHolderName = null,
       defaultCurrency = null,
@@ -251,7 +316,11 @@ export function createStripeClient({
       if (defaultCurrency) {
         params.default_currency = defaultCurrency.toLowerCase();
       }
-      if (businessType === "individual" && accountHolderName) {
+      if (businessType === "company" && companyName) {
+        params.company = {
+          name: companyName.trim(),
+        };
+      } else if (businessType === "individual" && accountHolderName) {
         const parts = accountHolderName.trim().split(/\s+/).filter(Boolean);
         if (parts.length >= 2) {
           const lastName = parts[parts.length - 1];
@@ -277,6 +346,7 @@ export function createStripeClient({
         type: acc.type || "express",
         email: acc.email || email || null,
         businessType: acc.business_type || businessType || null,
+        companyName: acc.company?.name || companyName || null,
         country: acc.country || (country ? country.toUpperCase() : null),
         detailsSubmitted: Boolean(acc.details_submitted),
         payoutsEnabled: Boolean(acc.payouts_enabled),
@@ -289,8 +359,19 @@ export function createStripeClient({
         id: acc.id,
         type: acc.type || "express",
         email: acc.email || null,
+        businessType: acc.business_type || null,
+        companyName: acc.company?.name || null,
+        country: acc.country || null,
         detailsSubmitted: Boolean(acc.details_submitted),
         payoutsEnabled: Boolean(acc.payouts_enabled),
+      };
+    },
+
+    async deleteConnectAccount({ stripeAccount }) {
+      const res = await requestStripe("DELETE", `/accounts/${encodeURIComponent(stripeAccount)}`);
+      return {
+        id: res.id || stripeAccount,
+        deleted: Boolean(res.deleted),
       };
     },
 

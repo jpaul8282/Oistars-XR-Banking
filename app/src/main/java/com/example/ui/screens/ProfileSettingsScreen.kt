@@ -176,7 +176,7 @@ fun ProfileSettingsScreen(
     mutableStateOf(profile?.displayName ?: firebaseUser?.displayName ?: "Oistars Member")
   }
   var businessEntity by remember(profile) {
-    mutableStateOf(profile?.businessEntity ?: "Oistars Workspace")
+    mutableStateOf(profile?.businessEntity ?: "Oistars Webshopbrands Inc.")
   }
   var currency by remember(profile) {
     mutableStateOf(profile?.currencyEnum ?: CurrencyCode.USD)

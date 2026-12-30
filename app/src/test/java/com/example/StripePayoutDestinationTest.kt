@@ -258,7 +258,7 @@ class StripePayoutDestinationTest {
           if (capturedEmail == "evil@example.com") {
             """{"redirectUrl":"https://phishing.example.net/steal","stripeAccountId":"acct_x","linkType":"account_onboarding"}"""
           } else {
-            """{"redirectUrl":"https://connect.stripe.com/setup/e/acct_live_1/token123","stripeAccountId":"acct_live_1","accountEmail":"joeyleskantelt1@gmail.com","linkType":"account_onboarding"}"""
+            """{"redirectUrl":"https://connect.stripe.com/setup/e/acct_live_1/token123","stripeAccountId":"acct_live_1","accountEmail":"joeyaleskantelt1@gmail.com","linkType":"account_onboarding"}"""
           }
         }
         else -> "{}"
@@ -283,10 +283,10 @@ class StripePayoutDestinationTest {
     assertTrue(client.isStripeRedirectAvailable())
 
     val okRedirect = client.requestStripeRedirectLink(
-      accountEmail = "joeyleskantelt1@gmail.com",
+      accountEmail = "joeyaleskantelt1@gmail.com",
       idempotencyKey = "idem_redirect_android_1",
     ).getOrThrow()
-    assertEquals("joeyleskantelt1@gmail.com", capturedEmail)
+    assertEquals("joeyaleskantelt1@gmail.com", capturedEmail)
     assertEquals("https://connect.stripe.com/setup/e/acct_live_1/token123", okRedirect.redirectUrl)
     assertEquals("acct_live_1", okRedirect.stripeAccountId)
 
@@ -306,7 +306,7 @@ class StripePayoutDestinationTest {
     )
     assertFalse(directStripeClient.isConfigured())
     assertTrue(directStripeClient.isStripeRedirectAvailable())
-    val directRes = directStripeClient.requestStripeRedirectLink("joeyleskantelt1@gmail.com").getOrThrow()
+    val directRes = directStripeClient.requestStripeRedirectLink("joeyaleskantelt1@gmail.com").getOrThrow()
     assertEquals("https://dashboard.stripe.com/express", directRes.redirectUrl)
 
     // javascript:, http://, and untrusted hosts fail validateSafeStripeRedirectUrl
@@ -337,12 +337,12 @@ class StripePayoutDestinationTest {
 
     composeRule.onNodeWithTag("stripe_redirect_email_input")
       .performScrollTo()
-      .performTextInput("joeyleskantelt1@gmail.com")
+      .performTextInput("joeyaleskantelt1@gmail.com")
     composeRule.onNodeWithTag("open_stripe_redirect_button")
       .performScrollTo()
       .performClick()
 
-    assertEquals("joeyleskantelt1@gmail.com", submittedEmail)
+    assertEquals("joeyaleskantelt1@gmail.com", submittedEmail)
   }
 
   @Test
@@ -373,7 +373,7 @@ class StripePayoutDestinationTest {
     assertTrue(client.isStripeRedirectAvailable())
 
     // Direct Stripe URL redirect works without invoking API server
-    val redirect = client.requestStripeRedirectLink("joeyleskantelt1@gmail.com").getOrThrow()
+    val redirect = client.requestStripeRedirectLink("joeyaleskantelt1@gmail.com").getOrThrow()
     assertEquals("https://dashboard.stripe.com/express", redirect.redirectUrl)
     assertEquals("", requestedUrl)
 
@@ -443,24 +443,41 @@ class StripePayoutDestinationTest {
   }
 
   @Test
-  fun `payout destinations screen renders Individual NL onboarding profile and client forwards metadata`() {
-    var capturedBody = ""
+  fun `payout destinations screen renders Company onboarding profile, replaces old account, and supports disconnect`() {
+    var capturedRedirectBody = ""
+    var capturedPath = ""
     val mockInterceptor = Interceptor { chain ->
       val req = chain.request()
+      capturedPath = req.url.encodedPath
       val buffer = okio.Buffer()
       req.body?.writeTo(buffer)
-      capturedBody = buffer.readUtf8()
-      val json = """
-        {
-          "redirectUrl": "https://connect.stripe.com/setup/e/acct_ind_nl/onboard1",
-          "stripeAccountId": "acct_ind_nl",
-          "accountEmail": "westerveldjp@gmail.com",
-          "businessType": "individual",
-          "country": "NL",
-          "accountHolderName": "Jurgen Paul Westerveld",
-          "linkType": "account_onboarding"
-        }
-      """.trimIndent()
+      val bodyStr = buffer.readUtf8()
+      if (capturedPath == "/api/v1/stripe/connect/redirect") {
+        capturedRedirectBody = bodyStr
+      }
+      val json = when (capturedPath) {
+        "/api/v1/stripe/connect/disconnect" -> """
+          {
+            "disconnected": true,
+            "removedAccountId": "acct_old_1",
+            "removedDestinationsCount": 2,
+            "remoteDeleted": false
+          }
+        """.trimIndent()
+        else -> """
+          {
+            "redirectUrl": "https://connect.stripe.com/setup/e/acct_company_nl/onboard1",
+            "stripeAccountId": "acct_company_nl",
+            "accountEmail": "joeyaleskantelt1@gmail.com",
+            "businessType": "company",
+            "companyName": "Oistars Webshopbrands Inc.",
+            "country": "NL",
+            "replacedAccountId": "acct_old_1",
+            "removedDestinationsCount": 2,
+            "linkType": "account_onboarding"
+          }
+        """.trimIndent()
+      }
       Response.Builder()
         .request(req)
         .protocol(Protocol.HTTP_1_1)
@@ -480,30 +497,50 @@ class StripePayoutDestinationTest {
 
     val redirect = runBlocking {
       client.requestStripeRedirectLink(
-        accountEmail = "westerveldjp@gmail.com",
-        businessType = "individual",
+        accountEmail = "joeyaleskantelt1@gmail.com",
+        businessType = "company",
+        companyName = "Oistars Webshopbrands Inc.",
         country = "NL",
-        accountHolderName = "Jurgen Paul Westerveld",
         defaultCurrency = "EUR",
-        idempotencyKey = "idem_ind_nl_android",
+        replaceExistingAccount = true,
+        removeOldDestinations = true,
+        idempotencyKey = "idem_company_nl_android",
       ).getOrThrow()
     }
 
-    val sentJson = org.json.JSONObject(capturedBody)
-    assertEquals("individual", sentJson.getString("businessType"))
+    val sentJson = org.json.JSONObject(capturedRedirectBody)
+    assertEquals("joeyaleskantelt1@gmail.com", sentJson.getString("accountEmail"))
+    assertEquals("company", sentJson.getString("businessType"))
+    assertEquals("Oistars Webshopbrands Inc.", sentJson.getString("companyName"))
     assertEquals("NL", sentJson.getString("country"))
-    assertEquals("Jurgen Paul Westerveld", sentJson.getString("accountHolderName"))
     assertEquals("EUR", sentJson.getString("defaultCurrency"))
-    assertEquals("individual", redirect.businessType)
-    assertEquals("NL", redirect.country)
-    assertEquals("Jurgen Paul Westerveld", redirect.accountHolderName)
+    assertTrue(sentJson.getBoolean("replaceExistingAccount"))
+    assertEquals("company", redirect.businessType)
+    assertEquals("Oistars Webshopbrands Inc.", redirect.companyName)
+    assertEquals("acct_old_1", redirect.replacedAccountId)
+    assertEquals(2, redirect.removedDestinationsCount)
 
+    val disconnect = runBlocking {
+      client.disconnectStripeAccount(
+        removeDestinations = true,
+        deleteRemote = false,
+        idempotencyKey = "idem_disconnect_android",
+      ).getOrThrow()
+    }
+    assertEquals("/api/v1/stripe/connect/disconnect", capturedPath)
+    assertTrue(disconnect.disconnected)
+    assertEquals("acct_old_1", disconnect.removedAccountId)
+    assertEquals(2, disconnect.removedDestinationsCount)
+
+    var removedClicked = false
     composeRule.setContent {
       OistarsXrTheme {
         PayoutDestinationsScreen(
           destinationsState = UiState.Success(emptyList()),
           isBackendConfigured = true,
           onAddDestination = {},
+          onOpenStripeAccountWithReplace = { _, _ -> },
+          onRemoveStripeAccount = { removedClicked = true },
           onEditDestination = {},
           onSetPrimary = {},
           onDeleteDestination = {},
@@ -515,11 +552,20 @@ class StripePayoutDestinationTest {
     composeRule.onNodeWithTag("stripe_onboarding_profile_card")
       .performScrollTo()
       .assertIsDisplayed()
-    composeRule.onNodeWithText("Legal Holder: Jurgen Paul Westerveld")
+    composeRule.onNodeWithText("Company Onboarding Profile")
       .performScrollTo()
       .assertIsDisplayed()
-    composeRule.onNodeWithText("ING Bank, Netherlands •••• 2146 · BIC INGBLA2XXX")
+    composeRule.onNodeWithText("Company: Oistars Webshopbrands Inc.")
       .performScrollTo()
       .assertIsDisplayed()
+    composeRule.onNodeWithText("Account Email: joeyaleskantelt1@gmail.com")
+      .performScrollTo()
+      .assertIsDisplayed()
+    composeRule.onNodeWithTag("remove_stripe_account_button")
+      .performScrollTo()
+      .performClick()
+    composeRule.onNodeWithTag("confirm_remove_stripe_account_button")
+      .performClick()
+    assertTrue(removedClicked)
   }
 }

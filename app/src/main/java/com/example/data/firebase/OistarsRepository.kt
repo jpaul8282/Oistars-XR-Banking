@@ -45,6 +45,7 @@ import com.example.data.network.IngStatementFormat
 import com.example.data.network.IngStatementMessagesResponse
 import com.example.data.network.IngTransactionsResponse
 import com.example.data.network.IngTransactionsResponseV2
+import com.example.data.network.StripeAnalyticsResponse
 import com.example.data.network.StripeRedirectResponse
 import com.example.security.AegisDecision
 import com.example.security.AegisSecurityLayer
@@ -230,7 +231,7 @@ class OistarsRepository(
             "userId" to uid,
             "displayName" to safeName,
             "email" to email?.trim()?.take(120)?.takeIf { it.isNotEmpty() },
-            "businessEntity" to "Oistars Workspace",
+            "businessEntity" to DEFAULT_STRIPE_COMPANY_NAME,
             "preferredCurrency" to CurrencyCode.USD.name,
             "spatialModeDefault" to SpatialModePreference.FULL_SPACE.name,
             "spatialGridEnabled" to true,
@@ -850,9 +851,13 @@ class OistarsRepository(
   suspend fun requestStripeConnectRedirect(
     accountEmail: String? = null,
     businessType: String? = null,
+    companyName: String? = null,
     country: String? = null,
     accountHolderName: String? = null,
     defaultCurrency: String? = null,
+    replaceExistingAccount: Boolean = false,
+    removeOldDestinations: Boolean = true,
+    deleteRemote: Boolean = false,
   ): Result<StripeRedirectResponse> {
     return try {
       requireUserId()
@@ -863,6 +868,15 @@ class OistarsRepository(
         }
         require(!SensitiveInputValidator.containsDisallowedSensitiveData(cleanEmail)) {
           "Email field cannot contain secret keys or payment credentials."
+        }
+      }
+      val cleanCompanyName = companyName?.trim()?.takeIf { it.isNotEmpty() }
+      if (cleanCompanyName != null) {
+        require(cleanCompanyName.length in 2..120) {
+          "Company name must be between 2 and 120 characters."
+        }
+        require(!SensitiveInputValidator.containsDisallowedSensitiveData(cleanCompanyName)) {
+          "Company name cannot contain secret keys or payment credentials."
         }
       }
       val cleanHolderName = accountHolderName?.trim()?.takeIf { it.isNotEmpty() }
@@ -894,13 +908,65 @@ class OistarsRepository(
       backend.requestStripeRedirectLink(
         accountEmail = cleanEmail,
         businessType = cleanBusinessType,
+        companyName = cleanCompanyName,
         country = cleanCountry,
         accountHolderName = cleanHolderName,
         defaultCurrency = cleanCurrency,
+        replaceExistingAccount = replaceExistingAccount,
+        removeOldDestinations = removeOldDestinations,
+        deleteRemote = deleteRemote,
       )
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  /**
+   * Disconnects the previous Stripe Connect account (when the authenticated billing backend is
+   * configured) and removes all Stripe-rail payout destinations from the user's Firestore vault
+   * while preserving SEPA/ING and ACH rails.
+   */
+  suspend fun removeOldStripeAccount(
+    removeDestinations: Boolean = true,
+    deleteRemote: Boolean = false,
+  ): Result<Int> {
+    var docPath = "users/unauthenticated/payout_destinations"
+    return try {
+      val uid = requireUserId()
+      var backendRemoved = 0
+      if (billingClient?.isConfigured() == true) {
+        val disconnect = billingClient.disconnectStripeAccount(
+          removeDestinations = removeDestinations,
+          deleteRemote = deleteRemote,
+        ).getOrThrow()
+        backendRemoved = disconnect.removedDestinationsCount
+      }
+      var localRemoved = 0
+      if (removeDestinations) {
+        val collRef = db.collection("users").document(uid).collection("payout_destinations")
+        docPath = collRef.path
+        val snap = collRef.get().await()
+        val batch = db.batch()
+        for (doc in snap.documents) {
+          val rail = doc.getString("railType").orEmpty()
+          val extId = doc.getString("stripeExternalAccountId").orEmpty()
+          if (rail.equals(PayoutRailType.STRIPE.name, ignoreCase = true) || extId.isNotBlank()) {
+            batch.delete(doc.reference)
+            appContext?.let { IbanVaultStore.deleteIbanDetails(it, uid, doc.id) }
+            localRemoved += 1
+          }
+        }
+        if (localRemoved > 0) {
+          batch.commit().await()
+        }
+      }
+      Result.success(maxOf(localRemoved, backendRemoved))
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, docPath)
       Result.failure(e)
     }
   }
@@ -1462,6 +1528,19 @@ class OistarsRepository(
       }
       localCacheDao?.upsertBalanceSnapshots(entities)
       Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  suspend fun fetchStripeAnalytics(limit: Int = 25): Result<StripeAnalyticsResponse> {
+    return try {
+      requireUserId()
+      val backend = billingClient?.takeIf { it.isConfigured() }
+        ?: return Result.failure(IllegalStateException("Authenticated billing backend URL is not configured."))
+      backend.fetchStripeAnalytics(limit = limit)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -2250,13 +2329,16 @@ class OistarsRepository(
 
   fun Timestamp?.fallbackDateMillis(): Long = this?.toDate()?.time ?: System.currentTimeMillis()
 
-  private companion object {
-    const val ING_DESTINATION_DOC_ID = "ing_bank_nv_2146"
-    const val DEFAULT_ING_HOLDER = "Jürgen Paul Westerveld"
-    const val DEFAULT_ING_IBAN = "NL43INGB0006372146"
-    const val DEFAULT_ING_BIC = "INGBLA2XXX"
-    const val RAIL_SEED_PREFS = "oistars_rail_seeds"
-    const val ING_SEED_PREFIX = "ing_nv_2146_iban_v3_seeded_"
-    val EMAIL_REGEX = Regex("^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$")
+  companion object {
+    const val DEFAULT_STRIPE_EMAIL = "joeyaleskantelt1@gmail.com"
+    const val DEFAULT_STRIPE_BUSINESS_TYPE = "company"
+    const val DEFAULT_STRIPE_COMPANY_NAME = "Oistars Webshopbrands Inc."
+    private const val ING_DESTINATION_DOC_ID = "ing_bank_nv_2146"
+    private const val DEFAULT_ING_HOLDER = "Jürgen Paul Westerveld"
+    private const val DEFAULT_ING_IBAN = "NL43INGB0006372146"
+    private const val DEFAULT_ING_BIC = "INGBLA2XXX"
+    private const val RAIL_SEED_PREFS = "oistars_rail_seeds"
+    private const val ING_SEED_PREFIX = "ing_nv_2146_iban_v3_seeded_"
+    private val EMAIL_REGEX = Regex("^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$")
   }
 }

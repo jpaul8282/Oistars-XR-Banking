@@ -8,6 +8,8 @@ This lightweight Node.js service holds all Stripe secret credentials (`STRIPE_SE
 - `POST /api/v1/payouts` — Enforces single-payout and daily payout limits, requires `Idempotency-Key`, verifies destination ownership, records an audit log, and creates the Stripe payout.
 - `POST /api/v1/payouts/:payoutId/cancel` — Verifies ownership and cancels a pending payout.
 - `POST /api/v1/payouts/:payoutId/reconcile` — Reconciles Stripe payout status server-side.
+- `POST /api/v1/stripe/connect/redirect` — Provisions/opens a Stripe Connect account (supports `company` + `companyName` and `replaceExistingAccount` to replace an old connected account).
+- `POST /api/v1/stripe/connect/disconnect` — Disconnects/removes the user's old Stripe Connect account and clears old Stripe payout destinations.
 - `POST /api/v1/webhooks/stripe` — Verifies `Stripe-Signature` HMAC-SHA256 headers and reconciles payout statuses.
 
 ## Running Locally & Testing

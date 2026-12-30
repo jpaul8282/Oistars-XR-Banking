@@ -87,9 +87,12 @@ import com.example.data.network.FxHistoricalBundle
 import com.example.data.network.FxRatesSnapshot
 import com.example.data.network.IngAccount
 import com.example.data.network.IngBalance
+import com.example.data.firebase.OistarsRepository
 import com.example.notifications.TreasuryAlert
 import com.example.security.AegisPosture
 import com.example.security.AegisPostureLevel
+import com.example.ui.components.StripeAnalyticsCockpitPanel
+import com.example.ui.state.StripeAnalyticsUiState
 import com.example.ui.state.UiState
 import com.example.ui.theme.VaultGold
 import com.example.ui.xr.SpatialCockpit3DView
@@ -130,6 +133,10 @@ fun SpatialVaultScreen(
   fxHistory7d: FxHistoricalBundle? = null,
   fxHistory30d: FxHistoricalBundle? = null,
   isLoadingFxHistory: Boolean = false,
+  stripeAnalyticsState: StripeAnalyticsUiState = StripeAnalyticsUiState(),
+  isBackendConfigured: Boolean = false,
+  onRefreshStripeAnalytics: () -> Unit = {},
+  onOpenStripeSetup: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val currency = profile?.currencyEnum ?: CurrencyCode.USD
@@ -496,6 +503,21 @@ fun SpatialVaultScreen(
             fxHistory7d = fxHistory7d,
             fxHistory30d = fxHistory30d,
             isLoadingFxHistory = isLoadingFxHistory,
+            stripeAnalytics = stripeAnalyticsState.analytics,
+            onRefreshStripeAnalytics = onRefreshStripeAnalytics,
+          )
+        }
+
+        // Stripe Revenue, Charges & Fee Analytics Cockpit Panel
+        item {
+          StripeAnalyticsCockpitPanel(
+            state = stripeAnalyticsState,
+            isBackendConfigured = isBackendConfigured,
+            defaultCurrency = currency,
+            companyName = OistarsRepository.DEFAULT_STRIPE_COMPANY_NAME,
+            accountEmail = OistarsRepository.DEFAULT_STRIPE_EMAIL,
+            onRefresh = onRefreshStripeAnalytics,
+            onOpenStripeSetup = onOpenStripeSetup,
           )
         }
 

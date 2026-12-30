@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -109,6 +110,8 @@ import com.example.notifications.TreasuryAlertsManager
 import com.example.security.AegisDecision
 import com.example.security.AegisSecurityLayer
 import com.example.security.AegisVerdict
+import com.example.ui.components.GlobalSearchDialog
+import com.example.ui.components.GlobalSearchTarget
 import com.example.ui.screens.BeneficiaryEditorDialog
 import com.example.ui.screens.BlockEditorDialog
 import com.example.ui.screens.ExecuteTransactionDialog
@@ -195,6 +198,7 @@ private fun OistarsAuthenticatedShell(
   val beneficiariesState by viewModel.beneficiariesState.collectAsStateWithLifecycle()
   val ingReportingState by viewModel.ingReportingState.collectAsStateWithLifecycle()
   val fxRatesState by viewModel.fxRatesState.collectAsStateWithLifecycle()
+  val stripeAnalyticsState by viewModel.stripeAnalyticsState.collectAsStateWithLifecycle()
   val ibanDetailsMap by viewModel.ibanDetailsMap.collectAsStateWithLifecycle()
 
   val profile = (profileState as? UiState.Success)?.data
@@ -338,6 +342,7 @@ private fun OistarsAuthenticatedShell(
   var editingSchedule by remember { mutableStateOf<ScheduledTransfer?>(null) }
   var showBeneficiaryDialog by remember { mutableStateOf(false) }
   var inspectingTx by remember { mutableStateOf<BankTransaction?>(null) }
+  var showGlobalSearch by remember { mutableStateOf(false) }
   var showFxConverterDialog by remember { mutableStateOf(false) }
   var fxConverterFrom by remember { mutableStateOf(defaultCurrency.name) }
   var fxConverterTo by remember {
@@ -373,6 +378,11 @@ private fun OistarsAuthenticatedShell(
         userId = uid,
         alerts = activeTreasuryAlerts,
       )
+    }
+  }
+  LaunchedEffect(schedules.size, blocks.size, destinations.size) {
+    if (schedules.isNotEmpty() && blocks.isNotEmpty()) {
+      viewModel.runDueAutoSchedulesIfNeeded(schedules, blocks, destinations)
     }
   }
 
@@ -532,6 +542,10 @@ private fun OistarsAuthenticatedShell(
         fxHistory7d = fxRatesState.history7d,
         fxHistory30d = fxRatesState.history30d,
         isLoadingFxHistory = fxRatesState.isLoadingHistory,
+        stripeAnalyticsState = stripeAnalyticsState,
+        isBackendConfigured = viewModel.isBackendConfigured,
+        onRefreshStripeAnalytics = { viewModel.refreshStripeAnalytics() },
+        onOpenStripeSetup = { viewModel.openPayoutTab(PayoutWorkspaceTab.RAILS) },
         modifier = contentModifier,
       )
 
@@ -540,7 +554,7 @@ private fun OistarsAuthenticatedShell(
           destinationsState = destinationsState,
           isBackendConfigured = viewModel.isBackendConfigured,
           isStripeRedirectConfigured = viewModel.isStripeRedirectAvailable,
-          defaultStripeEmail = profile?.email ?: firebaseUser.email.orEmpty(),
+          defaultStripeEmail = OistarsRepository.DEFAULT_STRIPE_EMAIL,
           ibanDetailsByDestId = ibanDetailsMap,
           defaultCurrency = defaultCurrency,
           beneficiaries = beneficiaries,
@@ -565,15 +579,44 @@ private fun OistarsAuthenticatedShell(
           onOpenStripeAccount = { email ->
             runWithBiometricGuard(
               title = "Authorize Stripe Redirect",
-              subtitle = "Confirm identity before opening Stripe Connect account",
+              subtitle = "Confirm identity to connect Oistars Webshopbrands Inc.",
             ) {
               viewModel.openStripeBackedAccount(
-                accountEmail = email,
-                businessType = "individual",
+                accountEmail = email ?: OistarsRepository.DEFAULT_STRIPE_EMAIL,
+                businessType = OistarsRepository.DEFAULT_STRIPE_BUSINESS_TYPE,
+                companyName = OistarsRepository.DEFAULT_STRIPE_COMPANY_NAME,
                 country = "NL",
-                accountHolderName = "Jürgen Paul Westerveld",
                 defaultCurrency = "EUR",
+                replaceExistingAccount = false,
               )
+            }
+          },
+          onOpenStripeAccountWithReplace = { email, replaceOld ->
+            runWithBiometricGuard(
+              title = if (replaceOld) "Replace Old Stripe Account" else "Authorize Stripe Redirect",
+              subtitle = if (replaceOld) {
+                "Confirm identity to remove old account & connect Oistars Webshopbrands Inc."
+              } else {
+                "Confirm identity before opening Stripe Connect account"
+              },
+            ) {
+              viewModel.openStripeBackedAccount(
+                accountEmail = email ?: OistarsRepository.DEFAULT_STRIPE_EMAIL,
+                businessType = OistarsRepository.DEFAULT_STRIPE_BUSINESS_TYPE,
+                companyName = OistarsRepository.DEFAULT_STRIPE_COMPANY_NAME,
+                country = "NL",
+                defaultCurrency = "EUR",
+                replaceExistingAccount = replaceOld,
+                removeOldDestinations = replaceOld,
+              )
+            }
+          },
+          onRemoveStripeAccount = {
+            runWithBiometricGuard(
+              title = "Remove Old Stripe Account",
+              subtitle = "Confirm identity to unlink the old Stripe account and payout rails",
+            ) {
+              viewModel.removeStripeAccountAndDestinations(removeDestinations = true)
             }
           },
           onEditDestination = { dest ->
@@ -678,6 +721,9 @@ private fun OistarsAuthenticatedShell(
         transactionsState = transactionsState,
         destinations = destinations,
         defaultCurrency = defaultCurrency,
+        userId = uid,
+        companyName = profile?.businessEntity?.takeIf { it.isNotBlank() }
+          ?: OistarsRepository.DEFAULT_STRIPE_COMPANY_NAME,
         isSpatialSessionActive = isSpatialUiEnabled,
         onNewTransaction = {
           initialTxType = TransactionType.PAYOUT
@@ -891,6 +937,16 @@ private fun OistarsAuthenticatedShell(
               }
             },
             actions = {
+              IconButton(
+                onClick = { showGlobalSearch = true },
+                modifier = Modifier.size(48.dp).testTag("global_search_topbar_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Search,
+                  contentDescription = "Global search",
+                  tint = MaterialTheme.colorScheme.onBackground,
+                )
+              }
               if (isSessionUnlocked && biometricGateRequired) {
                 sessionCountdownLabel?.let { label ->
                   Surface(
@@ -1366,6 +1422,49 @@ private fun OistarsAuthenticatedShell(
           bic = bic,
         )
       },
+    )
+  }
+
+  if (showGlobalSearch) {
+    GlobalSearchDialog(
+      blocks = blocks,
+      transactions = transactions,
+      destinations = destinations,
+      schedules = schedules,
+      beneficiaries = beneficiaries,
+      stripeCharges = stripeAnalyticsState.analytics?.charges.orEmpty(),
+      defaultCurrency = defaultCurrency,
+      onSelectTarget = { target ->
+        when (target) {
+          is GlobalSearchTarget.TransactionTarget -> {
+            viewModel.selectSection(AppSection.LEDGER)
+            inspectingTx = target.transaction
+          }
+          is GlobalSearchTarget.BlockTarget -> {
+            viewModel.selectBlock(target.block.id)
+            viewModel.selectSection(AppSection.SPATIAL_VAULT)
+          }
+          is GlobalSearchTarget.DestinationTarget -> {
+            selectedDestinationId = target.destination.id
+            viewModel.openPayoutTab(PayoutWorkspaceTab.RAILS)
+          }
+          is GlobalSearchTarget.ScheduleTarget -> {
+            viewModel.openPayoutTab(PayoutWorkspaceTab.SCHEDULES)
+          }
+          is GlobalSearchTarget.BeneficiaryTarget -> {
+            viewModel.openPayoutTab(PayoutWorkspaceTab.BENEFICIARIES)
+          }
+          is GlobalSearchTarget.StripeChargeTarget -> {
+            viewModel.selectSection(AppSection.SPATIAL_VAULT)
+            scope.launch {
+              snackbarHostState.showSnackbar(
+                "Stripe charge ${target.charge.id} (${target.charge.status})",
+              )
+            }
+          }
+        }
+      },
+      onDismiss = { showGlobalSearch = false },
     )
   }
 }

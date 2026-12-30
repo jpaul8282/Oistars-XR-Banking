@@ -160,31 +160,6 @@ fun ScheduleTransferDialog(
                 .testTag("schedule_type_${type.name.lowercase()}"),
             )
           }
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text("Auto-Execute When Due", style = MaterialTheme.typography.bodyMedium)
-              Text(
-                if (requiresApproval) {
-                  "Automatically queue in Approvals when due date arrives"
-                } else {
-                  "Automatically run in background and on app launch when due"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            Switch(
-              checked = autoExecuteEnabled,
-              onCheckedChange = { autoExecuteEnabled = it },
-              modifier = Modifier.testTag("schedule_auto_execute_switch"),
-            )
-          }
         }
 
         OutlinedTextField(
@@ -355,6 +330,32 @@ fun ScheduleTransferDialog(
               modifier = Modifier.testTag("schedule_requires_approval_switch"),
             )
           }
+        }
+
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Auto-Execute When Due", style = MaterialTheme.typography.bodyMedium)
+            Text(
+              if (requiresApproval && txType == TransactionType.PAYOUT) {
+                "Automatically queue in Approvals when due date arrives"
+              } else {
+                "Automatically run when due date arrives"
+              },
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Switch(
+            checked = autoExecuteEnabled,
+            onCheckedChange = { autoExecuteEnabled = it },
+            modifier = Modifier.testTag("schedule_auto_execute_switch"),
+          )
         }
 
         OutlinedTextField(

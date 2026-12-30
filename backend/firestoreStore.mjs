@@ -236,6 +236,18 @@ export function createFirestoreBillingStore({
       });
     },
 
+    async deleteConnectedAccountId(uid) {
+      const safeUid = assertSafeId(uid, "uid");
+      const existing = (await getDoc(`users/${safeUid}/private_billing/profile`)) || {};
+      await setDoc(`users/${safeUid}/private_billing/profile`, {
+        ...existing,
+        recordType: "profile",
+        uid: safeUid,
+        connectedAccountId: null,
+        updatedAtMs: Date.now(),
+      });
+    },
+
     async verifyDestinationOwnership(uid, destinationId) {
       const safeUid = assertSafeId(uid, "uid");
       const safeDestId = assertSafeId(destinationId, "destinationId");
@@ -255,6 +267,12 @@ export function createFirestoreBillingStore({
       };
       await setDoc(`users/${safeUid}/private_billing/dest_${safeDestId}`, record);
       return record;
+    },
+
+    async deleteDestination(uid, destinationId) {
+      const safeUid = assertSafeId(uid, "uid");
+      const safeDestId = assertSafeId(destinationId, "destinationId");
+      await deleteDoc(`users/${safeUid}/private_billing/dest_${safeDestId}`);
     },
 
     async listDestinations(uid) {

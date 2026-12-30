@@ -30,13 +30,16 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -48,7 +51,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -91,8 +96,10 @@ enum class PayoutWorkspaceTab(val label: String) {
 }
 
 data class StripeOnboardingProfile(
-  val businessType: String = "individual",
-  val legalAccountHolderName: String = "Jurgen Paul Westerveld",
+  val businessType: String = "company",
+  val companyName: String = "Oistars Webshopbrands Inc.",
+  val accountEmail: String = "joeyaleskantelt1@gmail.com",
+  val legalAccountHolderName: String = "Oistars Webshopbrands Inc.",
   val bankName: String = "ING Bank, Netherlands",
   val accountLast4: String = "2146",
   val bicSwift: String = "BIC INGBLA2XXX",
@@ -105,7 +112,7 @@ fun PayoutDestinationsScreen(
   destinationsState: UiState<List<PayoutDestination>>,
   isBackendConfigured: Boolean = false,
   isStripeRedirectConfigured: Boolean = isBackendConfigured,
-  defaultStripeEmail: String = "",
+  defaultStripeEmail: String = "joeyaleskantelt1@gmail.com",
   onboardingProfile: StripeOnboardingProfile = StripeOnboardingProfile(),
   ibanDetailsByDestId: Map<String, IbanDetails> = emptyMap(),
   defaultCurrency: CurrencyCode = CurrencyCode.EUR,
@@ -117,6 +124,8 @@ fun PayoutDestinationsScreen(
   onLinkStripeDestination: () -> Unit = onAddDestination,
   onSyncStripeDestinations: () -> Unit = {},
   onOpenStripeAccount: (String?) -> Unit = {},
+  onOpenStripeAccountWithReplace: ((email: String?, replaceExistingAccount: Boolean) -> Unit)? = null,
+  onRemoveStripeAccount: (() -> Unit)? = null,
   onEditDestination: (PayoutDestination) -> Unit,
   onSetPrimary: (PayoutDestination) -> Unit,
   onDeleteDestination: (PayoutDestination) -> Unit,
@@ -469,6 +478,8 @@ fun PayoutDestinationsScreen(
           var stripeAccountEmail by rememberSaveable { mutableStateOf(defaultStripeEmail) }
           var hasEditedEmail by rememberSaveable { mutableStateOf(false) }
           var stripeEmailError by rememberSaveable { mutableStateOf<String?>(null) }
+          var replaceOldAccount by rememberSaveable { mutableStateOf(true) }
+          var showRemoveStripeConfirm by remember { mutableStateOf(false) }
 
           LaunchedEffect(defaultStripeEmail) {
             if (!hasEditedEmail && stripeAccountEmail.isBlank() && defaultStripeEmail.isNotBlank()) {
@@ -552,7 +563,11 @@ fun PayoutDestinationsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                   ) {
                     Text(
-                      text = "Individual Onboarding Profile",
+                      text = if (onboardingProfile.businessType.equals("company", ignoreCase = true)) {
+                        "Company Onboarding Profile"
+                      } else {
+                        "Individual Onboarding Profile"
+                      },
                       style = MaterialTheme.typography.labelLarge,
                       fontWeight = FontWeight.SemiBold,
                     )
@@ -569,9 +584,18 @@ fun PayoutDestinationsScreen(
                     }
                   }
                   Text(
-                    text = "Legal Holder: ${onboardingProfile.legalAccountHolderName}",
+                    text = if (onboardingProfile.businessType.equals("company", ignoreCase = true)) {
+                      "Company: ${onboardingProfile.companyName}"
+                    } else {
+                      "Legal Holder: ${onboardingProfile.legalAccountHolderName}"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
+                  )
+                  Text(
+                    text = "Account Email: ${onboardingProfile.accountEmail}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                   Text(
                     text = "${onboardingProfile.bankName} •••• ${onboardingProfile.accountLast4} · ${onboardingProfile.bicSwift}",
@@ -623,11 +647,39 @@ fun PayoutDestinationsScreen(
                 }
               }
 
+              if (onOpenStripeAccountWithReplace != null) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = "Replace Old Connected Account",
+                      style = MaterialTheme.typography.bodySmall,
+                      fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                      text = "Unlink previous account & clear old Stripe rails when connecting",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  Switch(
+                    checked = replaceOldAccount,
+                    onCheckedChange = { replaceOldAccount = it },
+                    modifier = Modifier.testTag("replace_old_stripe_account_switch"),
+                  )
+                }
+              }
+
               Button(
                 onClick = {
                   val clean = stripeAccountEmail.trim().takeIf { it.isNotEmpty() }
                   if (clean != null && (!STRIPE_EMAIL_PATTERN.matches(clean) || SensitiveInputValidator.containsDisallowedSensitiveData(clean))) {
                     stripeEmailError = "Enter a valid Stripe account email address."
+                  } else if (onOpenStripeAccountWithReplace != null) {
+                    onOpenStripeAccountWithReplace(clean, replaceOldAccount)
                   } else {
                     onOpenStripeAccount(clean)
                   }
@@ -636,7 +688,60 @@ fun PayoutDestinationsScreen(
               ) {
                 Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Open Stripe Account")
+                Text(
+                  if (replaceOldAccount && onOpenStripeAccountWithReplace != null) {
+                    "Connect Company Stripe & Replace Old"
+                  } else {
+                    "Open Stripe Account"
+                  },
+                )
+              }
+
+              if (onRemoveStripeAccount != null) {
+                OutlinedButton(
+                  onClick = { showRemoveStripeConfirm = true },
+                  colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error,
+                  ),
+                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                  modifier = Modifier.fillMaxWidth().height(48.dp).testTag("remove_stripe_account_button"),
+                ) {
+                  Icon(Icons.Rounded.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp))
+                  Spacer(modifier = Modifier.width(8.dp))
+                  Text("Remove Old Stripe Account")
+                }
+              }
+
+              if (showRemoveStripeConfirm && onRemoveStripeAccount != null) {
+                AlertDialog(
+                  onDismissRequest = { showRemoveStripeConfirm = false },
+                  title = { Text("Remove Old Stripe Account?") },
+                  text = {
+                    Text(
+                      "This disconnects the previous Stripe Connect account and removes its linked Stripe payout destinations. Your ING/SEPA and ACH payout rails remain untouched.",
+                    )
+                  },
+                  confirmButton = {
+                    Button(
+                      onClick = {
+                        showRemoveStripeConfirm = false
+                        onRemoveStripeAccount()
+                      },
+                      colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                      ),
+                      modifier = Modifier.testTag("confirm_remove_stripe_account_button"),
+                    ) {
+                      Text("Remove Account")
+                    }
+                  },
+                  dismissButton = {
+                    TextButton(onClick = { showRemoveStripeConfirm = false }) {
+                      Text("Cancel")
+                    }
+                  },
+                )
               }
             }
           }

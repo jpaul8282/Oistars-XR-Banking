@@ -135,6 +135,19 @@ function validateAccountHolderName(value) {
   return trimmed;
 }
 
+function validateCompanyName(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") {
+    throw new HttpRequestError("companyName must be a string.", 400);
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.length < 2 || trimmed.length > 120 || /[<>]/.test(trimmed)) {
+    throw new HttpRequestError("companyName must be between 2 and 120 safe characters.", 400);
+  }
+  return trimmed;
+}
+
 function normalizeStripeBackedBaseUrl(rawUrl) {
   if (typeof rawUrl !== "string" || !rawUrl.trim()) return "";
   try {
@@ -249,20 +262,109 @@ export function createBillingApp({
         );
       }
 
+      if (method === "POST" && pathname === "/api/v1/stripe/connect/disconnect") {
+        const idempotencyKey = requireIdempotencyKey(req);
+        const cached = await store.getIdempotentResponse(uid, "stripe_disconnect", idempotencyKey);
+        if (cached) {
+          return jsonResponse(res, 200, { ...cached, idempotentReplay: true }, corsHeaders);
+        }
+        const body = parseJsonBody(await readRequestBody(req));
+        aegisGuard.inspectRequest({ uid, action: "STRIPE_CONNECT_DISCONNECT", body });
+        const removeDestinations = body.removeDestinations !== false;
+        const deleteRemote = body.deleteRemote === true;
+
+        const userBoundAccountId = await store.getConnectedAccountId(uid);
+        const targetAccountId = userBoundAccountId || connectedAccountId || null;
+        let remoteDeleted = false;
+
+        if (deleteRemote && targetAccountId && targetAccountId !== defaultConnectedAccountId) {
+          if (typeof stripeClient.deleteConnectAccount === "function") {
+            const delRes = await stripeClient.deleteConnectAccount({ stripeAccount: targetAccountId });
+            remoteDeleted = Boolean(delRes?.deleted);
+          }
+        }
+        if (userBoundAccountId && typeof store.deleteConnectedAccountId === "function") {
+          await store.deleteConnectedAccountId(uid);
+        }
+
+        let removedDestinationsCount = 0;
+        if (removeDestinations && typeof store.deleteDestination === "function") {
+          const allDests = await store.listDestinations(uid);
+          for (const d of allDests) {
+            if (d.railType === "STRIPE" || Boolean(d.stripeExternalAccountId)) {
+              await store.deleteDestination(uid, d.id);
+              removedDestinationsCount += 1;
+            }
+          }
+        }
+
+        await store.appendAuditLog({
+          uid,
+          action: "STRIPE_CONNECT_ACCOUNT_REMOVED",
+          resourceType: "stripe_account",
+          resourceId: targetAccountId || "none",
+          status: "removed",
+          metadata: {
+            removedDestinationsCount,
+            remoteDeleted,
+            wasDefaultAccount: Boolean(targetAccountId && targetAccountId === defaultConnectedAccountId),
+          },
+        });
+
+        const responsePayload = {
+          disconnected: true,
+          removedAccountId: userBoundAccountId || null,
+          removedDestinationsCount,
+          remoteDeleted,
+        };
+        await store.saveIdempotentResponse(uid, "stripe_disconnect", idempotencyKey, responsePayload);
+        return jsonResponse(res, 200, responsePayload, corsHeaders);
+      }
+
       if (method === "POST" && pathname === "/api/v1/stripe/connect/redirect") {
         const idempotencyKey = requireIdempotencyKey(req);
         const body = parseJsonBody(await readRequestBody(req));
         aegisGuard.inspectRequest({ uid, action: "STRIPE_CONNECT_REDIRECT", body });
         const requestedEmail = validateAccountEmail(body.accountEmail);
         const requestedBusinessType = validateBusinessType(body.businessType);
+        const requestedCompanyName = validateCompanyName(body.companyName);
         const requestedCountry = validateCountryCode(body.country);
         const requestedHolderName = validateAccountHolderName(body.accountHolderName);
         const requestedDefaultCurrency =
           body.defaultCurrency !== undefined && body.defaultCurrency !== null && String(body.defaultCurrency).trim()
             ? validateCurrency(body.defaultCurrency)
             : null;
+        const replaceExistingAccount = body.replaceExistingAccount === true;
+        const removeOldDestinations = body.removeOldDestinations !== false;
+        const deleteRemoteOldAccount = body.deleteRemote === true;
 
         let accountId = connectedAccountId;
+        let replacedAccountId = null;
+        let removedDestinationsCount = 0;
+
+        if (replaceExistingAccount && accountId) {
+          replacedAccountId = accountId;
+          const userBoundAccountId = await store.getConnectedAccountId(uid);
+          if (deleteRemoteOldAccount && userBoundAccountId && userBoundAccountId !== defaultConnectedAccountId) {
+            if (typeof stripeClient.deleteConnectAccount === "function") {
+              await stripeClient.deleteConnectAccount({ stripeAccount: userBoundAccountId });
+            }
+          }
+          if (userBoundAccountId && typeof store.deleteConnectedAccountId === "function") {
+            await store.deleteConnectedAccountId(uid);
+          }
+          if (removeOldDestinations && typeof store.deleteDestination === "function") {
+            const allDests = await store.listDestinations(uid);
+            for (const d of allDests) {
+              if (d.railType === "STRIPE" || Boolean(d.stripeExternalAccountId)) {
+                await store.deleteDestination(uid, d.id);
+                removedDestinationsCount += 1;
+              }
+            }
+          }
+          accountId = null;
+        }
+
         let accountDetails = null;
         if (!accountId) {
           const emailForAccount = requestedEmail || validateAccountEmail(user.email);
@@ -270,6 +372,7 @@ export function createBillingApp({
             email: emailForAccount,
             uid,
             businessType: requestedBusinessType,
+            companyName: requestedCompanyName,
             country: requestedCountry,
             accountHolderName: requestedHolderName,
             defaultCurrency: requestedDefaultCurrency,
@@ -277,6 +380,21 @@ export function createBillingApp({
           });
           accountId = accountDetails.id;
           await store.setConnectedAccountId(uid, accountId);
+          if (replacedAccountId) {
+            await store.appendAuditLog({
+              uid,
+              action: "STRIPE_CONNECT_ACCOUNT_REPLACED",
+              resourceType: "stripe_account",
+              resourceId: accountId,
+              status: "replaced",
+              metadata: {
+                replacedAccountId,
+                removedDestinationsCount,
+                businessType: requestedBusinessType,
+                companyName: requestedCompanyName,
+              },
+            });
+          }
         } else {
           accountDetails = await stripeClient.retrieveConnectAccount({ stripeAccount: accountId });
         }
@@ -313,6 +431,7 @@ export function createBillingApp({
         const safeRedirectUrl = validateStripeHostedUrl(link.url);
         const resolvedEmail = requestedEmail || accountDetails.email || user.email || null;
         const resolvedBusinessType = requestedBusinessType || accountDetails.businessType || null;
+        const resolvedCompanyName = requestedCompanyName || accountDetails.companyName || null;
         const resolvedCountry = requestedCountry || accountDetails.country || null;
         await store.appendAuditLog({
           uid,
@@ -324,7 +443,9 @@ export function createBillingApp({
             linkType: link.linkType,
             hasEmailHint: Boolean(resolvedEmail),
             businessType: resolvedBusinessType,
+            companyName: resolvedCompanyName,
             country: resolvedCountry,
+            replacedAccountId,
           },
         });
         return jsonResponse(
@@ -335,8 +456,11 @@ export function createBillingApp({
             stripeAccountId: accountId,
             accountEmail: resolvedEmail,
             businessType: resolvedBusinessType,
+            companyName: resolvedCompanyName,
             country: resolvedCountry,
             accountHolderName: requestedHolderName,
+            replacedAccountId,
+            removedDestinationsCount,
             linkType: link.linkType,
             expiresAt: link.expiresAt ?? null,
           },
@@ -355,6 +479,86 @@ export function createBillingApp({
           status: "success",
         });
         return jsonResponse(res, 200, balance, corsHeaders);
+      }
+
+      if (method === "GET" && pathname === "/api/v1/stripe/analytics") {
+        aegisGuard.inspectRequest({ uid, action: "READ_STRIPE_ANALYTICS" });
+        const limitParam = Number.parseInt(url.searchParams.get("limit") || "25", 10);
+        const safeLimit = Number.isFinite(limitParam) ? Math.min(Math.max(1, limitParam), 50) : 25;
+
+        const [balance, charges, payouts, balanceTxs] = await Promise.all([
+          stripeClient.getBalance({ stripeAccount: connectedAccountId }),
+          stripeClient.listCharges({ stripeAccount: connectedAccountId, limit: safeLimit }),
+          stripeClient.listPayouts({ stripeAccount: connectedAccountId, limit: Math.min(safeLimit, 20) }),
+          typeof stripeClient.listBalanceTransactions === "function"
+            ? stripeClient.listBalanceTransactions({ stripeAccount: connectedAccountId, limit: 50 })
+            : Promise.resolve([]),
+        ]);
+
+        let grossRevenueCents = 0;
+        let totalRefundedCents = 0;
+        let totalFeesCents = 0;
+        let succeededChargeCount = 0;
+        for (const ch of charges) {
+          if (ch.status === "succeeded" || ch.paid) {
+            succeededChargeCount += 1;
+            grossRevenueCents += Number(ch.amountCents || 0);
+            totalRefundedCents += Number(ch.amountRefundedCents || 0);
+            totalFeesCents += Number(ch.feeCents || 0);
+          }
+        }
+        if (totalFeesCents === 0 && balanceTxs.length > 0) {
+          for (const bt of balanceTxs) {
+            totalFeesCents += Number(bt.feeCents || 0);
+          }
+        }
+        const netRevenueCents = Math.max(0, grossRevenueCents - totalRefundedCents - totalFeesCents);
+        const totalPayoutsCents = payouts
+          .filter((p) => p.status !== "canceled" && p.status !== "failed")
+          .reduce((sum, p) => sum + Number(p.amountCents || 0), 0);
+        const effectiveFeePercent = grossRevenueCents > 0
+          ? Number(((totalFeesCents / grossRevenueCents) * 100).toFixed(2))
+          : 0;
+        const primaryCurrency =
+          balance.available?.[0]?.currency ||
+          charges[0]?.currency ||
+          payouts[0]?.currency ||
+          "EUR";
+
+        await store.appendAuditLog({
+          uid,
+          action: "STRIPE_ANALYTICS_READ",
+          resourceType: "stripe_analytics",
+          resourceId: connectedAccountId || "platform",
+          status: "success",
+          metadata: {
+            chargeCount: charges.length,
+            payoutCount: payouts.length,
+          },
+        });
+
+        return jsonResponse(
+          res,
+          200,
+          {
+            connectedAccountConfigured: Boolean(connectedAccountId),
+            connectedAccountId: connectedAccountId || null,
+            currency: primaryCurrency,
+            available: balance.available || [],
+            pending: balance.pending || [],
+            grossRevenueCents,
+            totalFeesCents,
+            totalRefundedCents,
+            netRevenueCents,
+            totalPayoutsCents,
+            chargeCount: charges.length,
+            succeededChargeCount,
+            effectiveFeePercent,
+            charges,
+            payouts,
+          },
+          corsHeaders,
+        );
       }
 
       if (method === "POST" && pathname === "/api/v1/payment-intents") {

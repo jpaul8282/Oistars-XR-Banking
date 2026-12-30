@@ -40,6 +40,10 @@ export function createInMemoryBillingStore({ defaultDailyLimitCents = 5_000_000 
       connectedAccounts.set(uid, accountId);
     },
 
+    async deleteConnectedAccountId(uid) {
+      connectedAccounts.delete(uid);
+    },
+
     async verifyDestinationOwnership(uid, destinationId) {
       const key = `${uid}:${destinationId}`;
       if (destinations.size === 0 && !destinations.has(key)) {
@@ -60,6 +64,10 @@ export function createInMemoryBillingStore({ defaultDailyLimitCents = 5_000_000 
       };
       destinations.set(`${uid}:${destinationId}`, record);
       return record;
+    },
+
+    async deleteDestination(uid, destinationId) {
+      destinations.delete(`${uid}:${destinationId}`);
     },
 
     async listDestinations(uid) {

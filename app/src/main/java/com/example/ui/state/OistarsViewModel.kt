@@ -38,6 +38,7 @@ import com.example.data.network.IngStatementFormat
 import com.example.data.network.IngStatementMessagesResponse
 import com.example.data.network.IngTransaction
 import com.example.data.network.IngTransactionV2
+import com.example.data.network.StripeAnalyticsResponse
 import com.example.ui.screens.PayoutWorkspaceTab
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -82,6 +83,12 @@ data class FxRatesUiState(
   val history7d: com.example.data.network.FxHistoricalBundle? = null,
   val history30d: com.example.data.network.FxHistoricalBundle? = null,
   val isLoadingHistory: Boolean = false,
+  val isLoading: Boolean = false,
+  val errorMessage: String? = null,
+)
+
+data class StripeAnalyticsUiState(
+  val analytics: StripeAnalyticsResponse? = null,
   val isLoading: Boolean = false,
   val errorMessage: String? = null,
 )
@@ -160,6 +167,9 @@ class OistarsViewModel(
   private val _fxRatesState = MutableStateFlow(FxRatesUiState())
   val fxRatesState: StateFlow<FxRatesUiState> = _fxRatesState.asStateFlow()
 
+  private val _stripeAnalyticsState = MutableStateFlow(StripeAnalyticsUiState())
+  val stripeAnalyticsState: StateFlow<StripeAnalyticsUiState> = _stripeAnalyticsState.asStateFlow()
+
   init {
     viewModelScope.launch {
       repository.ensureUserProfileExists(
@@ -174,6 +184,38 @@ class OistarsViewModel(
           refreshIbanDetails(state.data.map { it.id })
         }
       }
+    }
+    if (repository.isBackendConfigured()) {
+      refreshStripeAnalytics()
+    }
+  }
+
+  fun refreshStripeAnalytics(limit: Int = 25) {
+    if (!repository.isBackendConfigured()) {
+      _stripeAnalyticsState.value = StripeAnalyticsUiState(
+        analytics = _stripeAnalyticsState.value.analytics,
+        isLoading = false,
+        errorMessage = null,
+      )
+      return
+    }
+    if (_stripeAnalyticsState.value.isLoading) return
+    _stripeAnalyticsState.value = _stripeAnalyticsState.value.copy(isLoading = true, errorMessage = null)
+    viewModelScope.launch {
+      repository.fetchStripeAnalytics(limit = limit)
+        .onSuccess { response ->
+          _stripeAnalyticsState.value = StripeAnalyticsUiState(
+            analytics = response,
+            isLoading = false,
+            errorMessage = null,
+          )
+        }
+        .onFailure { err ->
+          _stripeAnalyticsState.value = _stripeAnalyticsState.value.copy(
+            isLoading = false,
+            errorMessage = err.localizedMessage ?: "Failed to load Stripe analytics.",
+          )
+        }
     }
   }
 
@@ -421,28 +463,65 @@ class OistarsViewModel(
   fun openStripeBackedAccount(
     accountEmail: String? = null,
     businessType: String? = null,
+    companyName: String? = null,
     country: String? = null,
     accountHolderName: String? = null,
     defaultCurrency: String? = null,
+    replaceExistingAccount: Boolean = false,
+    removeOldDestinations: Boolean = true,
+    deleteRemote: Boolean = false,
   ) {
     viewModelScope.launch {
       _isBusy.value = true
       val result = repository.requestStripeConnectRedirect(
         accountEmail = accountEmail,
         businessType = businessType,
+        companyName = companyName,
         country = country,
         accountHolderName = accountHolderName,
         defaultCurrency = defaultCurrency,
+        replaceExistingAccount = replaceExistingAccount,
+        removeOldDestinations = removeOldDestinations,
+        deleteRemote = deleteRemote,
       )
       _isBusy.value = false
       result
         .onSuccess { response ->
           _pendingStripeRedirectUrl.value = response.redirectUrl
-          val targetLabel = response.accountEmail ?: response.stripeAccountId
-          _actionMessage.value = "Redirecting to Stripe Connect ($targetLabel)"
+          val targetLabel = response.companyName ?: response.accountEmail ?: response.stripeAccountId
+          _actionMessage.value = if (response.replacedAccountId != null) {
+            "Replaced old Stripe account · Opening $targetLabel"
+          } else {
+            "Redirecting to Stripe Connect ($targetLabel)"
+          }
         }
         .onFailure { err ->
           _actionMessage.value = err.localizedMessage ?: "Unable to launch Stripe redirect"
+        }
+    }
+  }
+
+  fun removeStripeAccountAndDestinations(
+    removeDestinations: Boolean = true,
+    deleteRemote: Boolean = false,
+  ) {
+    viewModelScope.launch {
+      _isBusy.value = true
+      val result = repository.removeOldStripeAccount(
+        removeDestinations = removeDestinations,
+        deleteRemote = deleteRemote,
+      )
+      _isBusy.value = false
+      result
+        .onSuccess { removedCount ->
+          _actionMessage.value = if (removedCount > 0) {
+            "Old Stripe account removed ($removedCount linked destination(s) cleared)"
+          } else {
+            "Old Stripe account disconnected"
+          }
+        }
+        .onFailure { err ->
+          _actionMessage.value = err.localizedMessage ?: "Unable to remove old Stripe account"
         }
     }
   }

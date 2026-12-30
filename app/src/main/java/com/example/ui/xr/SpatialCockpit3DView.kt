@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -113,6 +114,7 @@ import com.example.data.network.FxRatesSnapshot
 import com.example.data.network.IngAccount
 import com.example.data.network.IngBalance
 import com.example.data.network.IngBalanceType
+import com.example.data.network.StripeAnalyticsResponse
 import com.example.data.network.buildCurrencyNodeSummaries
 import com.example.data.network.currencyDisplaySymbol
 import com.example.ui.components.FxTrendSparklineCard
@@ -131,6 +133,7 @@ import kotlin.math.sin
 
 enum class CockpitLayer(val label: String) {
   BLOCKS_AND_RAILS("Blocks & Rails"),
+  REVENUE_PAYOUT_FLOWS("Flow Nodes"),
   FX_CURRENCY_SPHERES("FX Spheres"),
   ING_LIVE_NODES("ING Live"),
   GROWTH_CURVE("Growth"),
@@ -152,7 +155,7 @@ enum class CockpitCameraPreset(
   TOP_DOWN("Top-Down", 0.0f, 1.16f, 0.96f),
 }
 
-private enum class CockpitHitKind { BLOCK, DESTINATION, MILESTONE, CATEGORY, ING_NODE, APPROVAL_HALO, CURRENCY_SPHERE }
+private enum class CockpitHitKind { BLOCK, DESTINATION, MILESTONE, CATEGORY, ING_NODE, APPROVAL_HALO, CURRENCY_SPHERE, FLOW_NODE }
 
 private data class CockpitHitTarget(
   val kind: CockpitHitKind,
@@ -196,12 +199,15 @@ fun SpatialCockpit3DView(
   fxHistory7d: FxHistoricalBundle? = null,
   fxHistory30d: FxHistoricalBundle? = null,
   isLoadingFxHistory: Boolean = false,
+  stripeAnalytics: StripeAnalyticsResponse? = null,
+  onRefreshStripeAnalytics: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   var activeLayers by remember(spatialGridEnabled, ingAccounts.isNotEmpty()) {
     mutableStateOf(
       buildSet {
         add(CockpitLayer.BLOCKS_AND_RAILS)
+        add(CockpitLayer.REVENUE_PAYOUT_FLOWS)
         add(CockpitLayer.FX_CURRENCY_SPHERES)
         add(CockpitLayer.GROWTH_CURVE)
         add(CockpitLayer.CASHFLOW_RUNWAY)
@@ -297,6 +303,16 @@ fun SpatialCockpit3DView(
     }
   }
 
+  val flowGraph = remember(blocks, destinations, transactions, defaultCurrency, stripeAnalytics) {
+    buildFlowGraphModel(
+      blocks = blocks,
+      destinations = destinations,
+      transactions = transactions,
+      defaultCurrency = defaultCurrency.name,
+      stripeAnalytics = stripeAnalytics,
+    )
+  }
+
   var scrubbedIndex by remember(activeTimeframe, showForecast, growthSeries.size) {
     mutableIntStateOf((growthDataset.points.size - 1).coerceAtLeast(0))
   }
@@ -304,6 +320,7 @@ fun SpatialCockpit3DView(
   var selectedCategoryName by remember { mutableStateOf<String?>(null) }
   var inspectedIngAccountId by remember { mutableStateOf<String?>(null) }
   var inspectedCurrencyCode by remember { mutableStateOf<String?>(null) }
+  var inspectedFlowNodeId by remember { mutableStateOf<String?>(null) }
   var inspectingApprovalHalo by remember { mutableStateOf(false) }
   var hitTargets by remember { mutableStateOf<List<CockpitHitTarget>>(emptyList()) }
 
@@ -347,6 +364,9 @@ fun SpatialCockpit3DView(
   }
   val inspectedCurrencyNode = remember(currencyNodes, inspectedCurrencyCode) {
     currencyNodes.firstOrNull { it.currencyCode == inspectedCurrencyCode }
+  }
+  val inspectedFlowNode = remember(flowGraph, inspectedFlowNodeId) {
+    flowGraph.nodes.firstOrNull { it.id == inspectedFlowNodeId }
   }
 
   val textMeasurer = rememberTextMeasurer()
@@ -580,6 +600,7 @@ fun SpatialCockpit3DView(
                     selectedCategoryName = null
                     inspectedIngAccountId = null
                     inspectedCurrencyCode = null
+                    inspectedFlowNodeId = null
                     inspectingApprovalHalo = false
                     onSelectDestination(null)
                     onSelectBlock(if (selectedBlockId == hit.id) null else hit.id)
@@ -589,6 +610,7 @@ fun SpatialCockpit3DView(
                     selectedCategoryName = null
                     inspectedIngAccountId = null
                     inspectedCurrencyCode = null
+                    inspectedFlowNodeId = null
                     inspectingApprovalHalo = false
                     onSelectBlock(null)
                     onSelectDestination(if (selectedDestinationId == hit.id) null else hit.id)
@@ -597,6 +619,7 @@ fun SpatialCockpit3DView(
                     selectedMilestoneIndex = null
                     inspectedIngAccountId = null
                     inspectedCurrencyCode = null
+                    inspectedFlowNodeId = null
                     inspectingApprovalHalo = false
                     onSelectBlock(null)
                     onSelectDestination(null)
@@ -608,6 +631,7 @@ fun SpatialCockpit3DView(
                     selectedCategoryName = null
                     inspectedIngAccountId = null
                     inspectedCurrencyCode = null
+                    inspectedFlowNodeId = null
                     inspectingApprovalHalo = false
                     selectedMilestoneIndex = hit.index
                     scrubbedIndex = hit.index
@@ -618,6 +642,7 @@ fun SpatialCockpit3DView(
                     selectedCategoryName = null
                     selectedMilestoneIndex = null
                     inspectedCurrencyCode = null
+                    inspectedFlowNodeId = null
                     inspectingApprovalHalo = false
                     inspectedIngAccountId = if (inspectedIngAccountId == hit.id) null else hit.id
                   }
@@ -627,8 +652,19 @@ fun SpatialCockpit3DView(
                     selectedCategoryName = null
                     selectedMilestoneIndex = null
                     inspectedIngAccountId = null
+                    inspectedFlowNodeId = null
                     inspectingApprovalHalo = false
                     inspectedCurrencyCode = if (inspectedCurrencyCode == hit.id) null else hit.id
+                  }
+                  CockpitHitKind.FLOW_NODE -> {
+                    onSelectBlock(null)
+                    onSelectDestination(null)
+                    selectedCategoryName = null
+                    selectedMilestoneIndex = null
+                    inspectedIngAccountId = null
+                    inspectedCurrencyCode = null
+                    inspectingApprovalHalo = false
+                    inspectedFlowNodeId = if (inspectedFlowNodeId == hit.id) null else hit.id
                   }
                   CockpitHitKind.APPROVAL_HALO -> {
                     onSelectBlock(null)
@@ -637,6 +673,7 @@ fun SpatialCockpit3DView(
                     selectedMilestoneIndex = null
                     inspectedIngAccountId = null
                     inspectedCurrencyCode = null
+                    inspectedFlowNodeId = null
                     inspectingApprovalHalo = !inspectingApprovalHalo
                   }
                   null -> {
@@ -644,6 +681,7 @@ fun SpatialCockpit3DView(
                     selectedCategoryName = null
                     inspectedIngAccountId = null
                     inspectedCurrencyCode = null
+                    inspectedFlowNodeId = null
                     inspectingApprovalHalo = false
                   }
                 }
@@ -788,6 +826,24 @@ fun SpatialCockpit3DView(
               currencyNodes = currencyNodes,
               baseCurrencyCode = defaultCurrency.name,
               selectedCurrencyCode = inspectedCurrencyCode,
+              cx = cx,
+              cy = cy,
+              scale = scale,
+              yaw = effectiveYaw,
+              pitch = animatedPitch,
+              pulsePhase = pulsePhase,
+              surfaceColor = surfaceColor,
+              labelColor = onSurfaceColor,
+              textMeasurer = textMeasurer,
+              targets = targets,
+            )
+          }
+
+          // Layer 4d: Interactive 3D Revenue, Payout & Fee Flow Nodes
+          if (CockpitLayer.REVENUE_PAYOUT_FLOWS in activeLayers && flowGraph.nodes.isNotEmpty()) {
+            drawCockpitFlowNodes(
+              flowGraph = flowGraph,
+              selectedNodeId = inspectedFlowNodeId,
               cx = cx,
               cy = cy,
               scale = scale,
@@ -1015,6 +1071,7 @@ fun SpatialCockpit3DView(
         selectedCategoryMetric != null ||
         inspectedIngAccount != null ||
         inspectedCurrencyNode != null ||
+        inspectedFlowNode != null ||
         (inspectingApprovalHalo && pendingApprovalCount > 0) ||
         (selectedMilestoneIndex != null && inspectedMilestone != null),
       enter = expandVertically() + fadeIn(),
@@ -1030,6 +1087,17 @@ fun SpatialCockpit3DView(
             onReviewApprovals = {
               inspectingApprovalHalo = false
               onOpenApprovals()
+            },
+          )
+          inspectedFlowNode != null -> CockpitFlowNodeInspectorCard(
+            node = inspectedFlowNode,
+            flowGraph = flowGraph,
+            onDismiss = { inspectedFlowNodeId = null },
+            onRefreshStripe = onRefreshStripeAnalytics,
+            onOpenDestination = { destId ->
+              inspectedFlowNodeId = null
+              onSelectDestination(destId)
+              destinations.firstOrNull { it.id == destId }?.let(onOpenPayoutForDestination)
             },
           )
           inspectedCurrencyNode != null -> CockpitCurrencySphereInspectorCard(
@@ -1093,6 +1161,7 @@ fun SpatialCockpit3DView(
 
 private fun layerIcon(layer: CockpitLayer): ImageVector = when (layer) {
   CockpitLayer.BLOCKS_AND_RAILS -> Icons.Rounded.Layers
+  CockpitLayer.REVENUE_PAYOUT_FLOWS -> Icons.Rounded.Hub
   CockpitLayer.FX_CURRENCY_SPHERES -> Icons.Rounded.CurrencyExchange
   CockpitLayer.ING_LIVE_NODES -> Icons.Rounded.AccountBalance
   CockpitLayer.GROWTH_CURVE -> Icons.AutoMirrored.Rounded.ShowChart
@@ -2838,5 +2907,269 @@ private fun DrawScope.drawCockpitCashflowRunway(
       )
       drawText(layout, topLeft = Offset(off.x - layout.size.width * 0.5f, off.y - layout.size.height - 7.5f))
     }
+  }
+}
+
+@Composable
+private fun CockpitFlowNodeInspectorCard(
+  node: FlowNodeSummary,
+  flowGraph: FlowGraphModel,
+  onDismiss: () -> Unit,
+  onRefreshStripe: () -> Unit,
+  onOpenDestination: (String) -> Unit,
+) {
+  val accent = when (node.kind) {
+    FlowNodeKind.REVENUE_SOURCE -> EmeraldYield
+    FlowNodeKind.VAULT_CORE -> ElectricCyan
+    FlowNodeKind.PAYOUT_RAIL -> VaultGold
+    FlowNodeKind.FEE_SINK -> CoralAlert
+  }
+  val symbol = currencyDisplaySymbol(node.currency)
+  Surface(
+    shape = MaterialTheme.shapes.large,
+    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    border = BorderStroke(1.2.dp, accent.copy(alpha = 0.65f)),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("cockpit_flow_node_inspector"),
+  ) {
+    Column(
+      modifier = Modifier.padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "${node.kind.label.uppercase()}${if (node.isLiveStripe) " • LIVE STRIPE" else ""}",
+            style = MaterialTheme.typography.labelSmall,
+            color = accent,
+            fontWeight = FontWeight.Bold,
+          )
+          Text(
+            text = node.label,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Text(
+            text = node.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        IconButton(
+          onClick = onDismiss,
+          modifier = Modifier.size(48.dp).testTag("cockpit_flow_inspector_close"),
+        ) {
+          Icon(Icons.Rounded.Close, contentDescription = "Close flow node inspector")
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        CockpitKpiTile(
+          label = "Node Volume",
+          value = formatExactCurrency(node.volumeCents, symbol),
+          accent = accent,
+          modifier = Modifier.weight(1f),
+        )
+        CockpitKpiTile(
+          label = "Events",
+          value = node.transactionCount.toString(),
+          accent = ElectricCyan,
+          modifier = Modifier.weight(1f),
+        )
+        CockpitKpiTile(
+          label = if (node.feeCents > 0L) "Stripe Fees" else "Net Flow",
+          value = formatExactCurrency(
+            if (node.feeCents > 0L) node.feeCents else flowGraph.netFlowCents,
+            symbol,
+          ),
+          accent = if (node.feeCents > 0L) CoralAlert else EmeraldYield,
+          modifier = Modifier.weight(1f),
+        )
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        if (node.destinationId != null) {
+          Button(
+            onClick = { onOpenDestination(node.destinationId) },
+            modifier = Modifier
+              .height(48.dp)
+              .testTag("cockpit_flow_open_payout_button"),
+          ) {
+            Text("Send Payout")
+          }
+        }
+        if (node.isLiveStripe) {
+          FilledTonalButton(
+            onClick = onRefreshStripe,
+            modifier = Modifier
+              .height(48.dp)
+              .testTag("cockpit_flow_refresh_stripe_button"),
+          ) {
+            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Refresh Stripe")
+          }
+        }
+      }
+    }
+  }
+}
+
+private fun DrawScope.drawCockpitFlowNodes(
+  flowGraph: FlowGraphModel,
+  selectedNodeId: String?,
+  cx: Float,
+  cy: Float,
+  scale: Float,
+  yaw: Float,
+  pitch: Float,
+  pulsePhase: Float,
+  surfaceColor: Color,
+  labelColor: Color,
+  textMeasurer: TextMeasurer,
+  targets: MutableList<CockpitHitTarget>,
+) {
+  val revenues = flowGraph.nodes.filter { it.kind == FlowNodeKind.REVENUE_SOURCE }
+  val cores = flowGraph.nodes.filter { it.kind == FlowNodeKind.VAULT_CORE }
+  val payouts = flowGraph.nodes.filter { it.kind == FlowNodeKind.PAYOUT_RAIL }
+  val fees = flowGraph.nodes.filter { it.kind == FlowNodeKind.FEE_SINK }
+
+  val pos3d = mutableMapOf<String, VaultVec3>()
+  revenues.forEachIndexed { idx, node ->
+    val offsetZ = (idx - (revenues.size - 1) * 0.5f) * 1.15f
+    pos3d[node.id] = VaultVec3(-2.55f, -0.55f + idx * 0.25f, offsetZ)
+  }
+  cores.forEach { node ->
+    pos3d[node.id] = VaultVec3(0f, -0.95f, 0f)
+  }
+  payouts.forEachIndexed { idx, node ->
+    val offsetZ = (idx - (payouts.size - 1) * 0.5f) * 1.15f
+    pos3d[node.id] = VaultVec3(2.55f, -0.45f + (idx % 2) * 0.2f, offsetZ)
+  }
+  fees.forEachIndexed { idx, node ->
+    pos3d[node.id] = VaultVec3(-1.35f, -1.65f - idx * 0.2f, -1.25f)
+  }
+
+  val projected = pos3d.mapValues { (_, v) ->
+    projectVaultPoint(v, cx, cy, scale, yaw, pitch)
+  }
+
+  // Animated flow arcs with traveling pulse packets
+  val progress = ((pulsePhase / (2.0 * PI)).toFloat()) % 1f
+  flowGraph.edges.forEachIndexed { idx, edge ->
+    val from = projected[edge.fromNodeId] ?: return@forEachIndexed
+    val to = projected[edge.toNodeId] ?: return@forEachIndexed
+    val edgeColor = when {
+      edge.isFee -> CoralAlert
+      edge.isInflow -> EmeraldYield
+      else -> VaultGold
+    }
+    val p0 = Offset(from.first, from.second)
+    val p2 = Offset(to.first, to.second)
+    val midX = (p0.x + p2.x) * 0.5f
+    val midY = (p0.y + p2.y) * 0.5f - (if (edge.isFee) 28f else 38f)
+    val p1 = Offset(midX, midY)
+
+    val arcPath = Path().apply {
+      moveTo(p0.x, p0.y)
+      quadraticTo(p1.x, p1.y, p2.x, p2.y)
+    }
+    drawPath(
+      path = arcPath,
+      color = edgeColor.copy(alpha = 0.42f),
+      style = Stroke(width = 2.6f, cap = StrokeCap.Round),
+    )
+
+    // Quadratic bezier pulse packet position
+    val t = (progress + idx * 0.27f) % 1f
+    val inv = 1f - t
+    val px = inv * inv * p0.x + 2f * inv * t * p1.x + t * t * p2.x
+    val py = inv * inv * p0.y + 2f * inv * t * p1.y + t * t * p2.y
+    drawCircle(color = edgeColor.copy(alpha = 0.35f), radius = 9f, center = Offset(px, py))
+    drawCircle(color = Color.White, radius = 3.2f, center = Offset(px, py))
+  }
+
+  // Interactive 3D orbital nodes
+  val breathe = 0.90f + 0.10f * sin(pulsePhase * 1.5f)
+  flowGraph.nodes.forEachIndexed { idx, node ->
+    val pt = projected[node.id] ?: return@forEachIndexed
+    val center = Offset(pt.first, pt.second)
+    val isSelected = selectedNodeId == node.id
+    val nodeColor = when (node.kind) {
+      FlowNodeKind.REVENUE_SOURCE -> EmeraldYield
+      FlowNodeKind.VAULT_CORE -> ElectricCyan
+      FlowNodeKind.PAYOUT_RAIL -> VaultGold
+      FlowNodeKind.FEE_SINK -> CoralAlert
+    }
+    val baseRadius = when (node.kind) {
+      FlowNodeKind.VAULT_CORE -> 17f
+      FlowNodeKind.REVENUE_SOURCE -> 14f
+      FlowNodeKind.PAYOUT_RAIL -> 13f
+      FlowNodeKind.FEE_SINK -> 11f
+    }
+    val r = if (isSelected) baseRadius + 4f else baseRadius
+
+    drawCircle(
+      brush = Brush.radialGradient(
+        colors = listOf(nodeColor.copy(alpha = 0.55f * breathe), Color.Transparent),
+        center = center,
+        radius = r * 2.2f,
+      ),
+      radius = r * 2.2f,
+      center = center,
+    )
+    drawCircle(
+      color = surfaceColor.copy(alpha = 0.92f),
+      radius = r,
+      center = center,
+    )
+    drawCircle(
+      color = nodeColor,
+      radius = r,
+      center = center,
+      style = Stroke(width = if (isSelected) 3.4f else 2.2f),
+    )
+    drawCircle(
+      color = nodeColor.copy(alpha = 0.85f),
+      radius = r * 0.42f,
+      center = center,
+    )
+
+    val label = textMeasurer.measure(
+      text = node.label,
+      style = TextStyle(
+        color = labelColor,
+        fontSize = 8.sp,
+        fontFamily = JetBrainsMonoFontFamily,
+        fontWeight = FontWeight.SemiBold,
+      ),
+    )
+    drawRoundRect(
+      color = surfaceColor.copy(alpha = 0.88f),
+      topLeft = Offset(center.x - label.size.width * 0.5f - 4f, center.y + r + 3f),
+      size = Size(label.size.width + 8f, label.size.height + 2f),
+      cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f),
+    )
+    drawText(label, topLeft = Offset(center.x - label.size.width * 0.5f, center.y + r + 4f))
+
+    targets += CockpitHitTarget(
+      kind = CockpitHitKind.FLOW_NODE,
+      id = node.id,
+      index = idx,
+      center = center,
+      radiusPx = (r * 1.9f).coerceAtLeast(30f),
+      depth = pos3d[node.id]?.z ?: 0f,
+    )
   }
 }

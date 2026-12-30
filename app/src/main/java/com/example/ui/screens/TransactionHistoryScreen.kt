@@ -66,9 +66,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
+import com.example.data.export.AccountantExportPacker
 import com.example.data.export.CsvStatementExporter
 import com.example.data.export.QuarterKey
 import com.example.data.export.QuarterlyVatSummary
@@ -89,6 +91,8 @@ fun TransactionHistoryScreen(
   transactionsState: UiState<List<BankTransaction>>,
   destinations: List<PayoutDestination> = emptyList(),
   defaultCurrency: CurrencyCode = CurrencyCode.USD,
+  userId: String = "",
+  companyName: String = "Oistars Webshopbrands Inc.",
   isSpatialSessionActive: Boolean = false,
   onNewTransaction: () -> Unit,
   onSelectTransaction: (BankTransaction) -> Unit,
@@ -103,6 +107,7 @@ fun TransactionHistoryScreen(
   var selectedCategoryFilter by remember { mutableStateOf<String?>(null) }
   var show3dChart by rememberSaveable { mutableStateOf(true) }
   var pendingCsvPayload by remember { mutableStateOf<String?>(null) }
+  var pendingZipRequest by remember { mutableStateOf<Pair<QuarterKey, List<BankTransaction>>?>(null) }
 
   val csvExportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("text/csv"),
@@ -121,6 +126,40 @@ fun TransactionHistoryScreen(
           onExportMessage("Exported filtered ledger CSV")
         }.onFailure { err ->
           onExportMessage(err.localizedMessage ?: "CSV export failed")
+        }
+      }
+    }
+  }
+
+  val zipExportLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("application/zip"),
+  ) { uri: Uri? ->
+    val request = pendingZipRequest
+    pendingZipRequest = null
+    if (uri != null && request != null) {
+      val (quarter, txList) = request
+      scope.launch {
+        runCatching {
+          withContext(Dispatchers.IO) {
+            val stream = context.contentResolver.openOutputStream(uri)
+              ?: throw IllegalStateException("Could not open ZIP output file.")
+            stream.use { out ->
+              AccountantExportPacker.writePackForUser(
+                context = context,
+                userId = userId,
+                outputStream = out,
+                transactions = txList,
+                quarter = quarter,
+                currency = defaultCurrency,
+                companyName = companyName,
+              )
+            }
+          }
+        }.onSuccess { stats ->
+          val receiptLabel = if (stats.receiptCount == 1) "1 receipt" else "${stats.receiptCount} receipts"
+          onExportMessage("Exported ${stats.quarterLabel} ZIP (${stats.transactionCount} entries, $receiptLabel)")
+        }.onFailure { err ->
+          onExportMessage(err.localizedMessage ?: "Accountant ZIP export failed")
         }
       }
     }
@@ -248,6 +287,10 @@ fun TransactionHistoryScreen(
             onSelectQuarter = { selectedQuarter = it },
             onSelectVatCategory = { cat ->
               selectedVatFilter = if (selectedVatFilter == cat) null else cat
+            },
+            onExportPack = {
+              pendingZipRequest = selectedQuarter to allTransactions
+              zipExportLauncher.launch(AccountantExportPacker.suggestZipFileName(selectedQuarter))
             },
           )
         }
@@ -526,6 +569,7 @@ private fun QuarterlyVatSummaryCard(
   activeVatFilter: VatCategory?,
   onSelectQuarter: (QuarterKey) -> Unit,
   onSelectVatCategory: (VatCategory) -> Unit,
+  onExportPack: () -> Unit = {},
 ) {
   Surface(
     shape = MaterialTheme.shapes.large,
@@ -621,6 +665,22 @@ private fun QuarterlyVatSummaryCard(
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+      }
+
+      FilledTonalButton(
+        onClick = onExportPack,
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(48.dp)
+          .testTag("export_accountant_pack_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.FolderZip,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text("Export ${selectedQuarter.label} Accountant Pack (VAT + CSV + Receipts)")
       }
     }
   }
