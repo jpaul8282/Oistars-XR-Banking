@@ -39,6 +39,7 @@ import com.example.data.network.IngStatementMessagesResponse
 import com.example.data.network.IngTransaction
 import com.example.data.network.IngTransactionV2
 import com.example.data.network.StripeAnalyticsResponse
+import com.example.data.network.StripeWebhookEventItem
 import com.example.ui.screens.PayoutWorkspaceTab
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -89,6 +90,9 @@ data class FxRatesUiState(
 
 data class StripeAnalyticsUiState(
   val analytics: StripeAnalyticsResponse? = null,
+  val webhookEvents: List<StripeWebhookEventItem> = emptyList(),
+  val webhookConfigured: Boolean = false,
+  val lastWebhookSyncIso: String? = null,
   val isLoading: Boolean = false,
   val errorMessage: String? = null,
 )
@@ -192,8 +196,7 @@ class OistarsViewModel(
 
   fun refreshStripeAnalytics(limit: Int = 25) {
     if (!repository.isBackendConfigured()) {
-      _stripeAnalyticsState.value = StripeAnalyticsUiState(
-        analytics = _stripeAnalyticsState.value.analytics,
+      _stripeAnalyticsState.value = _stripeAnalyticsState.value.copy(
         isLoading = false,
         errorMessage = null,
       )
@@ -202,16 +205,27 @@ class OistarsViewModel(
     if (_stripeAnalyticsState.value.isLoading) return
     _stripeAnalyticsState.value = _stripeAnalyticsState.value.copy(isLoading = true, errorMessage = null)
     viewModelScope.launch {
-      repository.fetchStripeAnalytics(limit = limit)
+      val analyticsResult = repository.fetchStripeAnalytics(limit = limit)
+      val webhookResult = repository.fetchWebhookEvents(limit = 30)
+      val current = _stripeAnalyticsState.value
+      val webhookResp = webhookResult.getOrNull()
+
+      analyticsResult
         .onSuccess { response ->
           _stripeAnalyticsState.value = StripeAnalyticsUiState(
             analytics = response,
+            webhookEvents = webhookResp?.events ?: current.webhookEvents,
+            webhookConfigured = webhookResp?.webhookConfigured ?: current.webhookConfigured,
+            lastWebhookSyncIso = webhookResp?.lastSyncedAtIso ?: current.lastWebhookSyncIso,
             isLoading = false,
             errorMessage = null,
           )
         }
         .onFailure { err ->
-          _stripeAnalyticsState.value = _stripeAnalyticsState.value.copy(
+          _stripeAnalyticsState.value = current.copy(
+            webhookEvents = webhookResp?.events ?: current.webhookEvents,
+            webhookConfigured = webhookResp?.webhookConfigured ?: current.webhookConfigured,
+            lastWebhookSyncIso = webhookResp?.lastSyncedAtIso ?: current.lastWebhookSyncIso,
             isLoading = false,
             errorMessage = err.localizedMessage ?: "Failed to load Stripe analytics.",
           )

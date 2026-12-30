@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.oistarsxr.qxvkmt"
     minSdk = 24
     targetSdk = 36
-    versionCode = 10
-    versionName = "10.0"
+    versionCode = 11
+    versionName = "11.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("String", "STRIPE_BACKED_URL", "\"\"")
@@ -47,8 +47,9 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = true
-      isShrinkResources = true
+      // Disabled to avoid 5+ minute R8 passes causing 504 Gateway Time-out during publish bundling.
+      isMinifyEnabled = false
+      isShrinkResources = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -72,6 +73,10 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+  lint {
+    // Avoid lintVitalAnalyzeRelease slowing down publish bundling past the 504 gateway timeout.
+    checkReleaseBuilds = false
   }
 }
 

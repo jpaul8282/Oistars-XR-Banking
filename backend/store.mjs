@@ -15,6 +15,8 @@ export function createInMemoryBillingStore({ defaultDailyLimitCents = 5_000_000 
   const auditLogs = [];
   const oauthStates = new Map();
   const ingTokens = new Map();
+  const connectedAccountOwners = new Map();
+  const webhookEvents = new Map();
 
   function utcDayKey(ts = Date.now()) {
     return new Date(ts).toISOString().slice(0, 10);
@@ -37,11 +39,27 @@ export function createInMemoryBillingStore({ defaultDailyLimitCents = 5_000_000 
     },
 
     async setConnectedAccountId(uid, accountId) {
+      const previous = connectedAccounts.get(uid);
+      if (previous && connectedAccountOwners.get(previous) === uid) {
+        connectedAccountOwners.delete(previous);
+      }
       connectedAccounts.set(uid, accountId);
+      if (accountId) {
+        connectedAccountOwners.set(accountId, uid);
+      }
     },
 
     async deleteConnectedAccountId(uid) {
+      const previous = connectedAccounts.get(uid);
+      if (previous && connectedAccountOwners.get(previous) === uid) {
+        connectedAccountOwners.delete(previous);
+      }
       connectedAccounts.delete(uid);
+    },
+
+    async getUserIdByConnectedAccountId(accountId) {
+      if (!accountId || typeof accountId !== "string") return null;
+      return connectedAccountOwners.get(accountId.trim()) || null;
     },
 
     async verifyDestinationOwnership(uid, destinationId) {
@@ -192,6 +210,49 @@ export function createInMemoryBillingStore({ defaultDailyLimitCents = 5_000_000 
 
     async deleteIngTokenSet(uid) {
       ingTokens.delete(uid);
+    },
+
+    async getWebhookEvent(eventId) {
+      if (!eventId || typeof eventId !== "string") return null;
+      return webhookEvents.get(eventId.trim()) || null;
+    },
+
+    async saveWebhookEvent(record) {
+      if (!record?.id) {
+        throw new Error("Webhook event id is required.");
+      }
+      const existing = webhookEvents.get(record.id);
+      if (existing) {
+        return { event: existing, duplicate: true };
+      }
+      const stored = {
+        ...record,
+        receivedAtMs: record.receivedAtMs || Date.now(),
+        receivedAtIso: record.receivedAtIso || new Date().toISOString(),
+      };
+      webhookEvents.set(record.id, stored);
+      // Bound in-memory cache to the latest 500 events
+      if (webhookEvents.size > 500) {
+        const oldestKey = webhookEvents.keys().next().value;
+        webhookEvents.delete(oldestKey);
+      }
+      return { event: stored, duplicate: false };
+    },
+
+    async listWebhookEvents(uid, { limit = 30, resourceType = null, connectedAccountId = null } = {}) {
+      const safeLimit = Math.min(Math.max(1, Number(limit) || 30), 100);
+      const items = [];
+      for (const ev of webhookEvents.values()) {
+        const ownedByUser = ev.uid === uid;
+        const matchesAccount = Boolean(
+          connectedAccountId && ev.connectedAccountId && ev.connectedAccountId === connectedAccountId,
+        );
+        if (!ownedByUser && !matchesAccount) continue;
+        if (resourceType && ev.resourceType !== resourceType) continue;
+        items.push(ev);
+      }
+      items.sort((a, b) => Number(b.receivedAtMs || 0) - Number(a.receivedAtMs || 0));
+      return items.slice(0, safeLimit);
     },
   };
 }

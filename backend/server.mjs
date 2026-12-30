@@ -161,6 +161,95 @@ function normalizeStripeBackedBaseUrl(rawUrl) {
   }
 }
 
+const SUPPORTED_CHARGE_EVENT_TYPES = new Set([
+  "charge.succeeded",
+  "charge.pending",
+  "charge.failed",
+  "charge.refunded",
+  "charge.updated",
+  "charge.dispute.created",
+]);
+
+const SUPPORTED_PAYOUT_EVENT_TYPES = new Set([
+  "payout.created",
+  "payout.updated",
+  "payout.paid",
+  "payout.failed",
+  "payout.canceled",
+  "payout.reconciliation_completed",
+]);
+
+function normalizeStripeWebhookEvent(event, ownerUid, connectedAccountId) {
+  const eventId = typeof event?.id === "string" ? event.id.trim().slice(0, 128) : "";
+  const eventType = typeof event?.type === "string" ? event.type.trim().slice(0, 80) : "";
+  const obj = event?.data?.object;
+  if (!eventId || !eventType || !obj || typeof obj !== "object") return null;
+
+  const isCharge = SUPPORTED_CHARGE_EVENT_TYPES.has(eventType) || eventType.startsWith("charge.");
+  const isPayout = SUPPORTED_PAYOUT_EVENT_TYPES.has(eventType) || eventType.startsWith("payout.");
+  if (!isCharge && !isPayout) return null;
+
+  const amountCents = Number.isFinite(Number(obj.amount)) ? Math.round(Number(obj.amount)) : 0;
+  const amountRefundedCents = Number.isFinite(Number(obj.amount_refunded))
+    ? Math.round(Number(obj.amount_refunded))
+    : 0;
+  const feeFromBt =
+    obj.balance_transaction && typeof obj.balance_transaction === "object"
+      ? Number(obj.balance_transaction.fee || 0)
+      : Number(obj.fee || 0);
+  const feeCents = Number.isFinite(feeFromBt) ? Math.round(feeFromBt) : 0;
+  const netCents = isCharge ? Math.max(0, amountCents - amountRefundedCents - feeCents) : amountCents;
+  const currency = String(obj.currency || "eur").trim().toUpperCase().slice(0, 3);
+  const status = isPayout
+    ? obj.status === "paid"
+      ? "paid"
+      : obj.status === "canceled" || obj.status === "failed"
+        ? obj.status
+        : "in_transit"
+    : String(
+        obj.refunded
+          ? "refunded"
+          : obj.status || (eventType === "charge.succeeded" ? "succeeded" : eventType === "charge.failed" ? "failed" : "pending"),
+      )
+        .trim()
+        .slice(0, 32);
+
+  const descriptionRaw =
+    typeof obj.description === "string" && obj.description.trim()
+      ? obj.description.trim()
+      : isCharge
+        ? "Stripe charge"
+        : "Stripe payout";
+
+  const paymentMethodType = isCharge
+    ? String(obj.payment_method_details?.type || "card").trim().slice(0, 32)
+    : "bank_payout";
+
+  const resourceId = typeof obj.id === "string" ? obj.id.trim().slice(0, 128) : eventId;
+  const createdEpochSeconds = Number.isFinite(Number(obj.created || event.created))
+    ? Math.floor(Number(obj.created || event.created))
+    : Math.floor(Date.now() / 1000);
+
+  return {
+    id: eventId,
+    uid: ownerUid || null,
+    provider: "stripe",
+    eventType,
+    resourceType: isCharge ? "charge" : "payout",
+    resourceId,
+    connectedAccountId: connectedAccountId || null,
+    amountCents,
+    amountRefundedCents,
+    feeCents,
+    netCents,
+    currency: ALLOWED_CURRENCIES.has(currency) ? currency : "EUR",
+    status,
+    description: descriptionRaw.slice(0, 100),
+    paymentMethodType,
+    createdEpochSeconds,
+  };
+}
+
 export function createBillingApp({
   verifyIdToken,
   stripeClient,
@@ -200,13 +289,58 @@ export function createBillingApp({
         return jsonResponse(res, 200, { ok: true }, corsHeaders);
       }
 
-      // Stripe webhook authenticates via Stripe-Signature HMAC rather than Firebase ID token
-      if (method === "POST" && pathname === "/api/v1/webhooks/stripe") {
+      // Stripe webhooks authenticate via Stripe-Signature HMAC rather than Firebase ID token.
+      // Supports both combined (/api/v1/webhooks/stripe) and dedicated charge/payout receivers.
+      if (
+        method === "POST" &&
+        (pathname === "/api/v1/webhooks/stripe" ||
+          pathname === "/api/v1/webhooks/stripe/charges" ||
+          pathname === "/api/v1/webhooks/stripe/payouts")
+      ) {
+        const expectedCategory = pathname.endsWith("/charges")
+          ? "charge"
+          : pathname.endsWith("/payouts")
+            ? "payout"
+            : null;
         const rawBody = await readRequestBody(req, 256 * 1024);
         const sig = req.headers["stripe-signature"];
         const event = stripeClient.verifyWebhookSignature(rawBody, sig);
+        const eventType = typeof event?.type === "string" ? event.type.trim() : "";
+
+        if (expectedCategory === "charge" && !eventType.startsWith("charge.")) {
+          throw new HttpRequestError("Charges webhook endpoint accepts only charge.* events.", 400);
+        }
+        if (expectedCategory === "payout" && !eventType.startsWith("payout.")) {
+          throw new HttpRequestError("Payouts webhook endpoint accepts only payout.* events.", 400);
+        }
+
+        const eventId = typeof event?.id === "string" ? event.id.trim() : "";
+        if (eventId && typeof store.getWebhookEvent === "function") {
+          const already = await store.getWebhookEvent(eventId);
+          if (already) {
+            return jsonResponse(
+              res,
+              200,
+              { received: true, duplicate: true, eventId, eventType },
+              corsHeaders,
+            );
+          }
+        }
+
         const obj = event?.data?.object;
-        if (event?.type?.startsWith("payout.") && obj?.id) {
+        const eventAccountId =
+          typeof event?.account === "string" && event.account.trim()
+            ? event.account.trim()
+            : defaultConnectedAccountId || null;
+
+        let ownerUid = null;
+        if (eventAccountId && typeof store.getUserIdByConnectedAccountId === "function") {
+          ownerUid = await store.getUserIdByConnectedAccountId(eventAccountId);
+        }
+
+        let syncedResourceType = null;
+        if (eventType.startsWith("payout.") && obj?.id) {
+          syncedResourceType = "payout";
           const reconciledStatus =
             obj.status === "paid"
               ? "paid"
@@ -215,6 +349,7 @@ export function createBillingApp({
                 : "in_transit";
           const existing = await store.getPayout(obj.id);
           if (existing) {
+            ownerUid = existing.uid || ownerUid;
             await store.updatePayoutStatus(obj.id, reconciledStatus, { webhookEventId: event.id });
             await store.appendAuditLog({
               uid: existing.uid,
@@ -222,11 +357,51 @@ export function createBillingApp({
               resourceType: "payout",
               resourceId: obj.id,
               status: reconciledStatus,
-              metadata: { eventType: event.type, eventId: event.id },
+              metadata: { eventType, eventId: event.id },
+            });
+          } else if (ownerUid) {
+            await store.appendAuditLog({
+              uid: ownerUid,
+              action: "PAYOUT_WEBHOOK_SYNCED",
+              resourceType: "payout",
+              resourceId: obj.id,
+              status: reconciledStatus,
+              metadata: { eventType, eventId: event.id },
+            });
+          }
+        } else if (eventType.startsWith("charge.") && obj?.id) {
+          syncedResourceType = "charge";
+          if (ownerUid) {
+            await store.appendAuditLog({
+              uid: ownerUid,
+              action: "CHARGE_WEBHOOK_SYNCED",
+              resourceType: "charge",
+              resourceId: obj.id,
+              status: String(obj.status || eventType),
+              metadata: { eventType, eventId: event.id },
             });
           }
         }
-        return jsonResponse(res, 200, { received: true }, corsHeaders);
+
+        const normalized = normalizeStripeWebhookEvent(event, ownerUid, eventAccountId);
+        let duplicate = false;
+        if (normalized && typeof store.saveWebhookEvent === "function") {
+          const saved = await store.saveWebhookEvent(normalized);
+          duplicate = Boolean(saved?.duplicate);
+        }
+
+        return jsonResponse(
+          res,
+          200,
+          {
+            received: true,
+            duplicate,
+            eventId: eventId || null,
+            eventType: eventType || null,
+            syncedResourceType,
+          },
+          corsHeaders,
+        );
       }
 
       if (method === "GET" && (pathname === "/stripe/return" || pathname === "/stripe/refresh")) {
@@ -556,6 +731,45 @@ export function createBillingApp({
             effectiveFeePercent,
             charges,
             payouts,
+          },
+          corsHeaders,
+        );
+      }
+
+      if (method === "GET" && pathname === "/api/v1/stripe/webhook-events") {
+        aegisGuard.inspectRequest({ uid, action: "READ_STRIPE_WEBHOOK_EVENTS" });
+        const limitParam = Number.parseInt(url.searchParams.get("limit") || "30", 10);
+        const safeLimit = Number.isFinite(limitParam) ? Math.min(Math.max(1, limitParam), 50) : 30;
+        const typeFilterRaw = (url.searchParams.get("type") || "").trim().toLowerCase();
+        const resourceType =
+          typeFilterRaw === "charge" || typeFilterRaw === "payout" ? typeFilterRaw : null;
+
+        const events =
+          typeof store.listWebhookEvents === "function"
+            ? await store.listWebhookEvents(uid, {
+                limit: safeLimit,
+                resourceType,
+                connectedAccountId,
+              })
+            : [];
+        const webhookConfigured =
+          typeof stripeClient.isWebhookConfigured === "function"
+            ? stripeClient.isWebhookConfigured()
+            : Boolean(process.env.STRIPE_WEBHOOK_SECRET);
+
+        return jsonResponse(
+          res,
+          200,
+          {
+            events,
+            count: events.length,
+            webhookConfigured,
+            lastSyncedAtIso: events[0]?.receivedAtIso || null,
+            endpoints: {
+              combined: "/api/v1/webhooks/stripe",
+              charges: "/api/v1/webhooks/stripe/charges",
+              payouts: "/api/v1/webhooks/stripe/payouts",
+            },
           },
           corsHeaders,
         );

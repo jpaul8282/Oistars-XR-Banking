@@ -227,6 +227,10 @@ export function createFirestoreBillingStore({
     async setConnectedAccountId(uid, accountId) {
       const safeUid = assertSafeId(uid, "uid");
       const existing = (await getDoc(`users/${safeUid}/private_billing/profile`)) || {};
+      const previousAccountId = existing?.connectedAccountId;
+      if (previousAccountId && previousAccountId !== accountId && SAFE_ID_REGEX.test(previousAccountId)) {
+        await deleteDoc(`private_stripe_account_index/${previousAccountId}`);
+      }
       await setDoc(`users/${safeUid}/private_billing/profile`, {
         ...existing,
         recordType: "profile",
@@ -234,11 +238,22 @@ export function createFirestoreBillingStore({
         connectedAccountId: accountId,
         updatedAtMs: Date.now(),
       });
+      if (accountId && SAFE_ID_REGEX.test(accountId)) {
+        await setDoc(`private_stripe_account_index/${accountId}`, {
+          uid: safeUid,
+          connectedAccountId: accountId,
+          updatedAtMs: Date.now(),
+        });
+      }
     },
 
     async deleteConnectedAccountId(uid) {
       const safeUid = assertSafeId(uid, "uid");
       const existing = (await getDoc(`users/${safeUid}/private_billing/profile`)) || {};
+      const previousAccountId = existing?.connectedAccountId;
+      if (previousAccountId && SAFE_ID_REGEX.test(previousAccountId)) {
+        await deleteDoc(`private_stripe_account_index/${previousAccountId}`);
+      }
       await setDoc(`users/${safeUid}/private_billing/profile`, {
         ...existing,
         recordType: "profile",
@@ -246,6 +261,14 @@ export function createFirestoreBillingStore({
         connectedAccountId: null,
         updatedAtMs: Date.now(),
       });
+    },
+
+    async getUserIdByConnectedAccountId(accountId) {
+      if (!accountId || typeof accountId !== "string" || !SAFE_ID_REGEX.test(accountId.trim())) {
+        return null;
+      }
+      const doc = await getDoc(`private_stripe_account_index/${accountId.trim()}`);
+      return doc?.uid || null;
     },
 
     async verifyDestinationOwnership(uid, destinationId) {
@@ -449,6 +472,48 @@ export function createFirestoreBillingStore({
     async deleteIngTokenSet(uid) {
       const safeUid = assertSafeId(uid, "uid");
       await deleteDoc(`users/${safeUid}/private_billing/ing_tokens`);
+    },
+
+    async getWebhookEvent(eventId) {
+      if (!eventId || typeof eventId !== "string") return null;
+      const key = hashDocKey(eventId.trim());
+      return getDoc(`private_webhook_events/${key}`);
+    },
+
+    async saveWebhookEvent(record) {
+      if (!record?.id) {
+        throw new Error("Webhook event id is required.");
+      }
+      const key = hashDocKey(record.id);
+      const existing = await getDoc(`private_webhook_events/${key}`);
+      if (existing) {
+        return { event: existing, duplicate: true };
+      }
+      const stored = {
+        ...record,
+        recordType: "webhook_event",
+        receivedAtMs: record.receivedAtMs || Date.now(),
+        receivedAtIso: record.receivedAtIso || new Date().toISOString(),
+      };
+      await setDoc(`private_webhook_events/${key}`, stored);
+      if (record.uid && SAFE_ID_REGEX.test(record.uid)) {
+        await setDoc(`users/${record.uid}/private_billing/wh_${key}`, stored);
+      }
+      return { event: stored, duplicate: false };
+    },
+
+    async listWebhookEvents(uid, { limit = 30, resourceType = null, connectedAccountId = null } = {}) {
+      const safeLimit = Math.min(Math.max(1, Number(limit) || 30), 100);
+      const docs = await listPrivateBillingByType(uid, "webhook_event");
+      const filtered = docs.filter((ev) => {
+        if (resourceType && ev.resourceType !== resourceType) return false;
+        if (connectedAccountId && ev.connectedAccountId && ev.connectedAccountId !== connectedAccountId && ev.uid !== uid) {
+          return false;
+        }
+        return true;
+      });
+      filtered.sort((a, b) => Number(b.receivedAtMs || 0) - Number(a.receivedAtMs || 0));
+      return filtered.slice(0, safeLimit);
     },
   };
 }

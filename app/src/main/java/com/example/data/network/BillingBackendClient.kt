@@ -132,6 +132,33 @@ data class StripeAnalyticsResponse(
   val payouts: List<StripePayoutItem>,
 )
 
+data class StripeWebhookEventItem(
+  val id: String,
+  val eventType: String,
+  val resourceType: String,
+  val resourceId: String,
+  val amountCents: Long,
+  val amountRefundedCents: Long,
+  val feeCents: Long,
+  val netCents: Long,
+  val currency: String,
+  val status: String,
+  val description: String,
+  val paymentMethodType: String,
+  val createdEpochSeconds: Long,
+  val receivedAtIso: String,
+)
+
+data class StripeWebhookEventsResponse(
+  val events: List<StripeWebhookEventItem>,
+  val count: Int,
+  val webhookConfigured: Boolean,
+  val lastSyncedAtIso: String?,
+  val combinedEndpoint: String,
+  val chargesEndpoint: String,
+  val payoutsEndpoint: String,
+)
+
 class BillingBackendClient(
   private val baseUrl: String = BuildConfig.OISTARS_BACKEND_URL,
   private val stripeBackedUrl: String = BuildConfig.STRIPE_BACKED_URL,
@@ -279,6 +306,53 @@ class BillingBackendClient(
         effectiveFeePercent = json.optDouble("effectiveFeePercent", 0.0),
         charges = charges,
         payouts = payouts,
+      )
+    }
+  }
+
+  suspend fun fetchWebhookEvents(
+    limit: Int = 30,
+    type: String? = null,
+  ): Result<StripeWebhookEventsResponse> {
+    val safeLimit = limit.coerceIn(1, 50)
+    val safeType = type?.trim()?.lowercase()?.takeIf { it == "charge" || it == "payout" }
+    val query = if (safeType != null) "?limit=$safeLimit&type=$safeType" else "?limit=$safeLimit"
+    return executeGet("/api/v1/stripe/webhook-events$query") { json ->
+      val arr = json.optJSONArray("events")
+      val events = buildList {
+        if (arr != null) {
+          for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            add(
+              StripeWebhookEventItem(
+                id = obj.optString("id"),
+                eventType = obj.optString("eventType"),
+                resourceType = obj.optString("resourceType", "charge"),
+                resourceId = obj.optString("resourceId"),
+                amountCents = obj.optLong("amountCents", 0L),
+                amountRefundedCents = obj.optLong("amountRefundedCents", 0L),
+                feeCents = obj.optLong("feeCents", 0L),
+                netCents = obj.optLong("netCents", 0L),
+                currency = obj.optString("currency", "EUR"),
+                status = obj.optString("status", "pending"),
+                description = obj.optString("description", "Stripe event"),
+                paymentMethodType = obj.optString("paymentMethodType", "card"),
+                createdEpochSeconds = obj.optLong("createdEpochSeconds", 0L),
+                receivedAtIso = obj.optString("receivedAtIso"),
+              ),
+            )
+          }
+        }
+      }
+      val endpoints = json.optJSONObject("endpoints")
+      StripeWebhookEventsResponse(
+        events = events,
+        count = json.optInt("count", events.size),
+        webhookConfigured = json.optBoolean("webhookConfigured", false),
+        lastSyncedAtIso = json.optString("lastSyncedAtIso").takeIf { it.isNotBlank() && it != "null" },
+        combinedEndpoint = endpoints?.optString("combined").orEmpty().ifBlank { "/api/v1/webhooks/stripe" },
+        chargesEndpoint = endpoints?.optString("charges").orEmpty().ifBlank { "/api/v1/webhooks/stripe/charges" },
+        payoutsEndpoint = endpoints?.optString("payouts").orEmpty().ifBlank { "/api/v1/webhooks/stripe/payouts" },
       )
     }
   }

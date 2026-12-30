@@ -47,6 +47,7 @@ import com.example.data.network.IngTransactionsResponse
 import com.example.data.network.IngTransactionsResponseV2
 import com.example.data.network.StripeAnalyticsResponse
 import com.example.data.network.StripeRedirectResponse
+import com.example.data.network.StripeWebhookEventsResponse
 import com.example.security.AegisDecision
 import com.example.security.AegisSecurityLayer
 import com.google.firebase.Firebase
@@ -1541,6 +1542,22 @@ class OistarsRepository(
       val backend = billingClient?.takeIf { it.isConfigured() }
         ?: return Result.failure(IllegalStateException("Authenticated billing backend URL is not configured."))
       backend.fetchStripeAnalytics(limit = limit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  suspend fun fetchWebhookEvents(
+    limit: Int = 30,
+    type: String? = null,
+  ): Result<StripeWebhookEventsResponse> {
+    return try {
+      requireUserId()
+      val backend = billingClient?.takeIf { it.isConfigured() }
+        ?: return Result.failure(IllegalStateException("Authenticated billing backend URL is not configured."))
+      backend.fetchWebhookEvents(limit = limit, type = type)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {

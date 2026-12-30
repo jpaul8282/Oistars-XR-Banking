@@ -854,5 +854,140 @@ test("GET /api/v1/stripe/analytics returns live balance, charges, fee totals, an
   assert.ok(store.getAuditLogsForUser("alice_1").some((a) => a.action === "STRIPE_ANALYTICS_READ"));
 });
 
+test("webhook receiver endpoints sync live charge and payout events with deduplication and tenant isolation", async () => {
+  const webhookSecret = "whsec_live_sync_test";
+  const { app, store } = buildTestHarness({ webhookSecret });
+  await store.setConnectedAccountId("alice_1", "acct_alice_wh_1");
+  await store.setConnectedAccountId("bob_2", "acct_bob_wh_2");
 
+  const signPayload = (bodyStr) => {
+    const ts = Math.floor(Date.now() / 1000);
+    const sig = crypto
+      .createHmac("sha256", webhookSecret)
+      .update(`${ts}.${bodyStr}`, "utf8")
+      .digest("hex");
+    return `t=${ts},v1=${sig}`;
+  };
 
+  // 1. Charge succeeded on combined endpoint
+  const chargeEvent = JSON.stringify({
+    id: "evt_charge_sync_1",
+    type: "charge.succeeded",
+    account: "acct_alice_wh_1",
+    created: 1_760_000_100,
+    data: {
+      object: {
+        id: "ch_wh_101",
+        amount: 25000,
+        amount_refunded: 0,
+        currency: "eur",
+        status: "succeeded",
+        description: "Oistars Webshop Order #101",
+        payment_method_details: { type: "ideal" },
+        balance_transaction: { fee: 650 },
+      },
+    },
+  });
+  const chargeRes = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/webhooks/stripe",
+    headers: { "Stripe-Signature": signPayload(chargeEvent) },
+    body: chargeEvent,
+  });
+  assert.equal(chargeRes.statusCode, 200);
+  assert.equal(chargeRes.json.received, true);
+  assert.equal(chargeRes.json.duplicate, false);
+  assert.equal(chargeRes.json.syncedResourceType, "charge");
+
+  // 2. Duplicate replay returns duplicate: true and does not double-store
+  const replayRes = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/webhooks/stripe/charges",
+    headers: { "Stripe-Signature": signPayload(chargeEvent) },
+    body: chargeEvent,
+  });
+  assert.equal(replayRes.statusCode, 200);
+  assert.equal(replayRes.json.duplicate, true);
+
+  // 3. Dedicated payouts endpoint rejects charge.* events with 400
+  const wrongTypeRes = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/webhooks/stripe/payouts",
+    headers: { "Stripe-Signature": signPayload(chargeEvent) },
+    body: chargeEvent,
+  });
+  assert.equal(wrongTypeRes.statusCode, 400);
+
+  // 4. Dedicated payouts endpoint accepts payout.paid
+  const payoutEvent = JSON.stringify({
+    id: "evt_payout_sync_1",
+    type: "payout.paid",
+    account: "acct_alice_wh_1",
+    created: 1_760_000_200,
+    data: {
+      object: {
+        id: "po_wh_202",
+        amount: 18000,
+        currency: "eur",
+        status: "paid",
+        description: "ING NL Settlement",
+      },
+    },
+  });
+  const payoutRes = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/webhooks/stripe/payouts",
+    headers: { "Stripe-Signature": signPayload(payoutEvent) },
+    body: payoutEvent,
+  });
+  assert.equal(payoutRes.statusCode, 200);
+  assert.equal(payoutRes.json.duplicate, false);
+  assert.equal(payoutRes.json.syncedResourceType, "payout");
+
+  // 5. Unauthenticated GET /api/v1/stripe/webhook-events is rejected with 401
+  const unauthFeed = await invokeApp(app, {
+    method: "GET",
+    url: "/api/v1/stripe/webhook-events",
+  });
+  assert.equal(unauthFeed.statusCode, 401);
+
+  // 6. Alice sees both events (and type filter works)
+  const aliceFeed = await invokeApp(app, {
+    method: "GET",
+    url: "/api/v1/stripe/webhook-events?limit=20",
+    headers: { Authorization: "Bearer token_alice" },
+  });
+  assert.equal(aliceFeed.statusCode, 200);
+  assert.equal(aliceFeed.json.webhookConfigured, true);
+  assert.equal(aliceFeed.json.count, 2);
+  assert.equal(aliceFeed.json.endpoints.charges, "/api/v1/webhooks/stripe/charges");
+  assert.equal(aliceFeed.json.endpoints.payouts, "/api/v1/webhooks/stripe/payouts");
+
+  const aliceChargesOnly = await invokeApp(app, {
+    method: "GET",
+    url: "/api/v1/stripe/webhook-events?type=charge",
+    headers: { Authorization: "Bearer token_alice" },
+  });
+  assert.equal(aliceChargesOnly.statusCode, 200);
+  assert.equal(aliceChargesOnly.json.count, 1);
+  assert.equal(aliceChargesOnly.json.events[0].id, "evt_charge_sync_1");
+  assert.equal(aliceChargesOnly.json.events[0].netCents, 24350);
+
+  // 7. Tenant isolation: Bob cannot see Alice's connected-account webhook events
+  const bobFeed = await invokeApp(app, {
+    method: "GET",
+    url: "/api/v1/stripe/webhook-events",
+    headers: { Authorization: "Bearer token_bob" },
+  });
+  assert.equal(bobFeed.statusCode, 200);
+  assert.equal(bobFeed.json.count, 0);
+
+  // 8. Dedicated charges endpoint rejects invalid signature
+  const badSig = await invokeApp(app, {
+    method: "POST",
+    url: "/api/v1/webhooks/stripe/charges",
+    headers: { "Stripe-Signature": "t=123,v1=deadbeef" },
+    body: chargeEvent,
+  });
+  assert.equal(badSig.statusCode, 400);
+});

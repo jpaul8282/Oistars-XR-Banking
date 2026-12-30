@@ -467,7 +467,20 @@ export function createStripeClient({
         throw new StripeGatewayError("Invalid Stripe webhook signature.", 400, "invalid_signature");
       }
 
-      return JSON.parse(rawBody);
+      try {
+        const parsed = JSON.parse(rawBody);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new StripeGatewayError("Webhook payload must be a JSON object.", 400, "invalid_payload");
+        }
+        return parsed;
+      } catch (err) {
+        if (err instanceof StripeGatewayError) throw err;
+        throw new StripeGatewayError("Malformed Stripe webhook JSON payload.", 400, "invalid_payload");
+      }
+    },
+
+    isWebhookConfigured() {
+      return Boolean(webhookSecret);
     },
   };
 }

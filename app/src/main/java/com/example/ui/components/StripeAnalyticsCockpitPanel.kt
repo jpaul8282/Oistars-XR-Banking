@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.ArrowOutward
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Payments
@@ -46,6 +47,7 @@ import com.example.data.model.CurrencyCode
 import com.example.data.model.formatCents
 import com.example.data.network.StripeChargeItem
 import com.example.data.network.StripePayoutItem
+import com.example.data.network.StripeWebhookEventItem
 import com.example.ui.state.StripeAnalyticsUiState
 import com.example.ui.theme.CoralAlert
 import com.example.ui.theme.ElectricCyan
@@ -60,6 +62,7 @@ import java.util.TimeZone
 private enum class StripeFeedTab(val label: String) {
   CHARGES("Charges"),
   PAYOUTS("Payouts"),
+  LIVE_EVENTS("Live Events"),
 }
 
 @Composable
@@ -284,6 +287,7 @@ fun StripeAnalyticsCockpitPanel(
                 val count = when (tab) {
                   StripeFeedTab.CHARGES -> data?.charges?.size ?: 0
                   StripeFeedTab.PAYOUTS -> data?.payouts?.size ?: 0
+                  StripeFeedTab.LIVE_EVENTS -> state.webhookEvents.size
                 }
                 FilterChip(
                   selected = selectedTab == tab,
@@ -327,6 +331,51 @@ fun StripeAnalyticsCockpitPanel(
                   payouts.take(6).forEachIndexed { idx, p ->
                     StripePayoutRow(payout = p, fallbackCurrency = currency)
                     if (idx < payouts.take(6).lastIndex) {
+                      HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                    }
+                  }
+                }
+              }
+
+              StripeFeedTab.LIVE_EVENTS -> {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(
+                    text = if (state.webhookConfigured) {
+                      "Webhook sync active (auto every 30s)"
+                    } else {
+                      "Set STRIPE_WEBHOOK_SECRET on server to enable live HMAC sync"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (state.webhookConfigured) EmeraldYield else VaultGold,
+                    modifier = Modifier.weight(1f),
+                  )
+                  Surface(
+                    shape = CircleShape,
+                    color = (if (state.webhookConfigured) EmeraldYield else VaultGold).copy(alpha = 0.16f),
+                  ) {
+                    Text(
+                      text = if (state.webhookConfigured) "LIVE" else "UNCONFIGURED",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = if (state.webhookConfigured) EmeraldYield else VaultGold,
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                  }
+                }
+                val liveEvents = state.webhookEvents
+                if (liveEvents.isEmpty()) {
+                  Text(
+                    text = "Point Stripe webhooks to /api/v1/webhooks/stripe (or /charges & /payouts) to stream charge and payout events into the cockpit.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                } else {
+                  liveEvents.take(8).forEachIndexed { idx, ev ->
+                    StripeWebhookEventRow(event = ev, fallbackCurrency = currency)
+                    if (idx < liveEvents.take(8).lastIndex) {
                       HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                     }
                   }
@@ -481,6 +530,72 @@ private fun StripePayoutRow(
       )
       Text(
         text = payout.status.uppercase(Locale.US),
+        style = MaterialTheme.typography.labelSmall,
+        color = statusColor,
+      )
+    }
+  }
+}
+
+@Composable
+private fun StripeWebhookEventRow(
+  event: StripeWebhookEventItem,
+  fallbackCurrency: CurrencyCode,
+) {
+  val cur = CurrencyCode.fromRaw(event.currency) ?: fallbackCurrency
+  val isPayout = event.resourceType.equals("payout", ignoreCase = true)
+  val statusColor = when (event.status.lowercase(Locale.US)) {
+    "succeeded", "paid" -> EmeraldYield
+    "failed", "canceled", "refunded" -> CoralAlert
+    else -> VaultGold
+  }
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(vertical = 4.dp)
+      .testTag("stripe_webhook_event_row_${event.id}"),
+    horizontalArrangement = Arrangement.SpaceBetween,
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Row(
+      modifier = Modifier.weight(1f),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Icon(
+        imageVector = if (isPayout) Icons.Rounded.AccountBalance else Icons.Rounded.Bolt,
+        contentDescription = null,
+        tint = statusColor,
+        modifier = Modifier.size(18.dp),
+      )
+      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = event.eventType,
+          style = MaterialTheme.typography.bodyMedium,
+          fontWeight = FontWeight.Medium,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = "${event.description} · ${formatEpochShort(event.createdEpochSeconds)}",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+    Spacer(modifier = Modifier.width(8.dp))
+    Column(horizontalAlignment = Alignment.End) {
+      Text(
+        text = formatCents(event.netCents.takeIf { !isPayout } ?: event.amountCents, cur),
+        style = MaterialTheme.typography.labelLarge,
+        fontFamily = JetBrainsMonoFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        color = statusColor,
+      )
+      Text(
+        text = event.status.uppercase(Locale.US),
         style = MaterialTheme.typography.labelSmall,
         color = statusColor,
       )

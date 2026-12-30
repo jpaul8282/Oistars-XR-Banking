@@ -50,10 +50,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -141,6 +143,15 @@ fun SpatialVaultScreen(
 ) {
   val currency = profile?.currencyEnum ?: CurrencyCode.USD
   val spatialGridEnabled = profile?.spatialGridEnabled ?: true
+
+  LaunchedEffect(isBackendConfigured) {
+    if (isBackendConfigured) {
+      while (true) {
+        delay(30_000L)
+        onRefreshStripeAnalytics()
+      }
+    }
+  }
 
   when (blocksState) {
     is UiState.Loading -> {
